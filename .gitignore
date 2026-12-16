@@ -1,0 +1,26 @@
+# Project-local Android toolchain, downloaded archives and caches
+/.local/
+/.gradle/
+/.kotlin/
+local.properties
+**/build/
+.externalNativeBuild/
+.cxx/
+
+# Local IDE state
+.idea/
+*.iml
+*.local
+
+# Signing, device diagnostics and private test data
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab
+*.hprof
+*.log
+*.csv
+*.trace
+/captures/
+/recordings/

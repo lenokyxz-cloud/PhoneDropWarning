@@ -1,0 +1,282 @@
+package app.phonedropwarning
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+data class MonitorStatus(
+    val running: Boolean = false,
+    val ready: Boolean = false,
+    val ringing: Boolean = false,
+    val hasGyro: Boolean = false,
+    val startedAtMs: Long = 0L,
+    val message: String? = null,
+)
+
+/** Commands, sensor events, audio focus changes and the watchdog all run on main. */
+class MonitorService : Service() {
+    companion object {
+        private const val START = "app.phonedropwarning.START"
+        private const val SILENCE = "app.phonedropwarning.SILENCE"
+        private const val STOP = "app.phonedropwarning.STOP"
+        private const val CHANNEL = "monitor"
+        private const val NOTIFICATION_ID = 1
+        private const val STALL_NS = 1_500_000_000L
+        private const val SETTLE_NS = 450_000_000L
+        private const val STALLED = "加速度数据中断，正在等待恢复"
+        private const val INTERRUPTED = "提示音播放中断，请检查音频输出"
+        private val state = MutableStateFlow(MonitorStatus())
+        val status: StateFlow<MonitorStatus> = state.asStateFlow()
+
+        // Only an explicit in-process start can authorize sampling. No intent
+        // redelivery, old notification, or process recreation can re-arm it.
+        private var requested: Pair<Sensitivity, Tone>? = null
+
+        fun start(context: Context, sensitivity: Sensitivity, tone: Tone) {
+            if (state.value.running) return
+            requested = sensitivity to tone
+            state.value = MonitorStatus(running = true, startedAtMs = SystemClock.elapsedRealtime())
+            try {
+                checkNotNull(context.startForegroundService(command(context, START)))
+            } catch (_: RuntimeException) {
+                requested = null
+                state.value = MonitorStatus(message = "无法启动监测，请在应用内重试")
+            }
+        }
+
+        fun silence(context: Context) {
+            if (state.value.ringing) send(context, SILENCE)
+        }
+
+        fun stop(context: Context) {
+            if (state.value.running) send(context, STOP)
+        }
+
+        private fun command(context: Context, action: String) =
+            Intent(context, MonitorService::class.java).setAction(action)
+
+        private fun send(context: Context, action: String) {
+            try {
+                checkNotNull(context.startService(command(context, action)))
+            } catch (_: RuntimeException) {
+                // If command delivery fails, still give the user a way to stop audio.
+                context.stopService(command(context, STOP))
+            }
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var feed: SensorFeed? = null
+    private var detector: DropDetector? = null
+    private var tone = Tone.ECHO
+    private val sound by lazy {
+        AlertSound(this).apply { onInterrupted = { reportAudioFailure(INTERRUPTED) } }
+    }
+    private var acceptFromNs = 0L
+    private var lastAccelNs = 0L
+    private var stableFromNs = 0L
+    private var settling = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when {
+            intent?.action == START && requested != null -> begin()
+            detector == null -> stopSelf(startId)
+            intent?.action == SILENCE -> silenceAlarm()
+            intent?.action == STOP -> finishMonitoring()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun begin() {
+        val (level, selectedTone) = requested ?: return
+        requested = null
+        tone = selectedTone
+        val current = DropDetector(level)
+        detector = current
+        try {
+            val channel = NotificationChannel(CHANNEL, "掉落监测", NotificationManager.IMPORTANCE_DEFAULT)
+            channel.setSound(null, null)
+            channel.enableVibration(false)
+            checkNotNull(getSystemService(NotificationManager::class.java)).createNotificationChannel(channel)
+            if (!publish(state.value)) return
+            val sensors = SensorFeed(this)
+            feed = sensors
+            acceptFromNs = SystemClock.elapsedRealtimeNanos()
+            val started = sensors.start { gyro, ns, x, y, z ->
+                if (detector === current && !state.value.ringing && ns >= acceptFromNs &&
+                    SystemClock.elapsedRealtimeNanos() - ns < STALL_NS
+                ) {
+                    val norm = magnitude(x, y, z)
+                    if (gyro) {
+                        if (!settling) current.rotation(ns, norm)
+                    } else if (norm.isFinite()) {
+                        acceleration(current, ns, norm / GRAVITY)
+                    }
+                }
+            }
+            if (!started) {
+                finishMonitoring("加速度计不可用，无法开始监测")
+                return
+            }
+            state.value = state.value.copy(hasGyro = sensors.hasGyro)
+            handler.postDelayed(watchdog, 500L)
+        } catch (_: RuntimeException) {
+            finishMonitoring("监测启动失败，请稍后重试")
+        }
+    }
+
+    private fun acceleration(current: DropDetector, ns: Long, g: Double) {
+        if (ns <= lastAccelNs) return
+        val gap = ns - lastAccelNs
+        if (gap >= STALL_NS) current.reset()
+        lastAccelNs = ns
+        if (!state.value.ready) {
+            val message = if (settling) "等待手机稳定后继续监测" else null
+            if (!publish(state.value.copy(ready = true, message = message))) return
+        }
+        if (settling) {
+            // Discontinuous data and a phone still tumbling do not count as rest.
+            if (gap > 60_000_000L || g !in 0.8..1.2) stableFromNs = 0L
+            if (g !in 0.8..1.2) return
+            if (stableFromNs == 0L) stableFromNs = ns
+            if (ns - stableFromNs < SETTLE_NS) return
+            settling = false
+            stableFromNs = 0L
+            if (!publish(state.value.copy(message = null))) return
+        }
+        if (current.acceleration(ns, g)) {
+            clearWindow()
+            if (publish(state.value.copy(ringing = true, message = null)) && !sound.play(tone, true)) {
+                reportAudioFailure("无法播放提示音，请检查音频输出")
+            }
+        }
+    }
+
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (detector == null) return
+            val snapshot = state.value
+            if (!snapshot.ringing && snapshot.message != STALLED &&
+                SystemClock.elapsedRealtimeNanos() - maxOf(lastAccelNs, acceptFromNs) >= STALL_NS
+            ) {
+                clearWindow()
+                if (!publish(snapshot.copy(ready = false, message = STALLED))) return
+            }
+            handler.postDelayed(this, 500L)
+        }
+    }
+
+    private fun clearWindow() {
+        detector?.reset()
+        lastAccelNs = 0L
+        stableFromNs = 0L
+        acceptFromNs = SystemClock.elapsedRealtimeNanos()
+    }
+
+    private fun reportAudioFailure(message: String) {
+        // Keep the visual alert until acknowledged, even when audio focus was denied.
+        if (state.value.ringing) publish(state.value.copy(message = message))
+    }
+
+    private fun silenceAlarm() {
+        if (!state.value.ringing) return
+        sound.stop()
+        clearWindow()
+        settling = true
+        publish(state.value.copy(ringing = false, message = "等待手机稳定后继续监测"))
+    }
+
+    private fun finishMonitoring(error: String? = null) {
+        release()
+        state.value = MonitorStatus(message = error)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun release() {
+        detector?.reset()
+        detector = null
+        handler.removeCallbacksAndMessages(null)
+        sound.stop()
+        feed?.stop()
+        feed = null
+        settling = false
+        acceptFromNs = 0L
+        lastAccelNs = 0L
+        stableFromNs = 0L
+    }
+
+    override fun onDestroy() {
+        if (detector != null) {
+            release()
+            state.value = MonitorStatus()
+        }
+        super.onDestroy()
+    }
+
+    private fun publish(next: MonitorStatus): Boolean {
+        try {
+            val notification = notification(next)
+            if (Build.VERSION.SDK_INT >= 29) {
+                var types = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+                if (next.ringing) types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                startForeground(NOTIFICATION_ID, notification, types)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            state.value = next
+            return true
+        } catch (_: RuntimeException) {
+            finishMonitoring("系统无法维持前台监测，请重新开启")
+            return false
+        }
+    }
+
+    private fun notification(next: MonitorStatus): Notification {
+        val open = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val text = when {
+            next.ringing && next.message != null -> "疑似掉落，" + next.message
+            next.ringing -> "疑似掉落，点击停止响铃"
+            next.message != null -> next.message
+            next.ready -> "正在监测手机掉落"
+            else -> "正在等待加速度数据"
+        }
+        val builder = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(text)
+            .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+        if (Build.VERSION.SDK_INT >= 31) {
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        if (next.ringing) builder.addAction(button(SILENCE, if (next.message == null) "停止响铃" else "确认提醒"))
+        builder.addAction(button(STOP, "结束监测"))
+        return builder.build()
+    }
+
+    private fun button(action: String, title: String): Notification.Action {
+        val pending = PendingIntent.getService(this, 0, command(this, action), PendingIntent.FLAG_IMMUTABLE)
+        return Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_notification), title, pending).build()
+    }
+}
