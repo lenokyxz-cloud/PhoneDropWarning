@@ -17,6 +17,19 @@ internal data class TriggerEvidence(
 ) {
     val confirmationNs get() = triggerNs - supportNs
     val usedReboundTime get() = confirmationNs > DropDetector.MAX_REVIEW_NS
+    val deepRatio get() = deepDurationNs.toDouble() / lowDurationNs
+}
+
+/** Rejected at first support, before the landing and integral checks could confirm an alert. */
+internal data class SwingEvidence(
+    val startNs: Long,
+    val supportNs: Long,
+    val lowDurationNs: Long,
+    val deepDurationNs: Long,
+    val rotated: Boolean,
+) {
+    val decisionNs get() = supportNs
+    val deepRatio get() = deepDurationNs.toDouble() / lowDurationNs
 }
 
 /**
@@ -85,6 +98,7 @@ class DropDetector(val sensitivity: Sensitivity) {
     internal class ReplayProbe {
         var lowDurationNs = 0L
         var hit: TriggerEvidence? = null
+        var filteredSwing: SwingEvidence? = null
     }
 
     fun acceleration(tNs: Long, magnitudeG: Double): Boolean =
@@ -121,14 +135,7 @@ class DropDetector(val sensitivity: Sensitivity) {
                     if (magnitudeG < SUPPORT_G) phase = Phase.WAIT_FOR_SUPPORT
                 }
                 magnitudeG >= SUPPORT_G -> {
-                    if (lowSamples >= MIN_LOW_SAMPLES && lastNs - startNs >= MIN_FALL_NS &&
-                        longestDeep >= requiredDeepNs
-                    ) {
-                        phase = Phase.REVIEW
-                        reviewNs = tNs
-                        probe?.lowDurationNs = lastNs - startNs
-                        review(tNs, magnitudeG, probe)
-                    } else reset()
+                    beginReview(tNs, magnitudeG, probe)
                 }
                 else -> {
                     measureDeepRun(tNs, magnitudeG)
@@ -144,6 +151,29 @@ class DropDetector(val sensitivity: Sensitivity) {
         lastNs = tNs
         lastG = magnitudeG
         return false
+    }
+
+    private fun beginReview(tNs: Long, g: Double, probe: ReplayProbe?) {
+        val lowDurationNs = lastNs - startNs
+        if (lowSamples < MIN_LOW_SAMPLES || lowDurationNs < MIN_FALL_NS || longestDeep < requiredDeepNs) {
+            reset()
+            return
+        }
+
+        // Rotating arm swings can include a brief near-zero dip. Use the longest
+        // uninterrupted run and compare in nanoseconds so exactly half still passes.
+        if (sensitivity != Sensitivity.SENSITIVE && rotated && longestDeep * 2 < lowDurationNs) {
+            if (probe != null && probe.filteredSwing == null) {
+                probe.filteredSwing = SwingEvidence(startNs, tNs, lowDurationNs, longestDeep, rotated)
+            }
+            reset()
+            return
+        }
+
+        phase = Phase.REVIEW
+        reviewNs = tNs
+        probe?.lowDurationNs = lowDurationNs
+        review(tNs, g, probe)
     }
 
     private fun review(tNs: Long, g: Double, probe: ReplayProbe?) {

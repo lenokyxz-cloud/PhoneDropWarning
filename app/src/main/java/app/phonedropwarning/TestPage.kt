@@ -69,7 +69,7 @@ fun TestPage(lab: TestSession, running: Boolean, export: (List<Int>) -> Unit, ho
                 deletion.size == lab.ids.size -> "删除全部 " + deletion.size + " 条记录？"
                 else -> "删除选中的 " + deletion.size + " 条记录？"
             }) },
-            text = { Text("本机的原始波形和对应标签将永久删除，已保存的实验配置会保留。") },
+            text = { Text("将永久删除所选记录的原始波形、录制版本和对应标注。独立保存的动作列表和实验配置会保留。") },
             confirmButton = {
                 TextButton({
                     lab.deleteRecords(deletion)
@@ -82,6 +82,7 @@ fun TestPage(lab: TestSession, running: Boolean, export: (List<Int>) -> Unit, ho
 
 @Composable
 private fun ColumnScope.PlanPage(lab: TestSession, running: Boolean, home: () -> Unit) {
+    var managingActions by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
     var instructions by remember { mutableStateOf(false) }
     var overwrite by remember { mutableStateOf<String?>(null) }
@@ -100,7 +101,7 @@ private fun ColumnScope.PlanPage(lab: TestSession, running: Boolean, home: () ->
                 TextButton({ lab.selectPlan(last) }, enabled = !lab.busy) { Text("重复上次") }
             }
         }
-        PlanEditor(plan, lab::revise, recent = recentActions(lab))
+        PlanEditor(lab, plan, lab::revise, managingActions, { managingActions = it })
     }
     Column(Modifier.padding(bottom = 8.dp)) {
         if (running) {
@@ -115,14 +116,16 @@ private fun ColumnScope.PlanPage(lab: TestSession, running: Boolean, home: () ->
                     Mark(Symbol.NEXT, colors.secondary, 14)
                 }
             }
-            Action(if (lab.busy) "处理中" else "开始录制", Symbol.REC, !lab.busy, onClick = lab::prepare)
+            Action(if (lab.busy) "处理中" else "开始录制", Symbol.REC,
+                !lab.busy && !managingActions, onClick = lab::prepare)
         }
     }
     if (instructions) {
         AlertDialog(onDismissRequest = { instructions = false },
             title = { Text("测试和本机保存") },
             text = { Text("倒计时 3 秒后静音录制一次，离开测试页会取消。请用厚软垫保护手机。\n\n" +
-                "录制完成后，仅在本机保存加速度和角速度波形、相对时间和实验标签。记录和配置可分别删除。请勿填写个人信息。") },
+                "录制完成后，在本机保存加速度和角速度波形、相对时间、实验标签和录制时的应用版本。\n\n" +
+                "点动作区的「管理」可移除标签。动作列表、实验配置和记录分别保存。请勿填写个人信息。") },
             confirmButton = { TextButton({ instructions = false }) { Text("知道了") } })
     }
     if (naming) {
@@ -225,15 +228,8 @@ private fun ColumnScope.CapturePane(lab: TestSession) {
 }
 
 @Composable
-private fun recentActions(lab: TestSession): List<String> {
-    val recent by produceState(emptyList<String>(), lab.ids) {
-        try { value = lab.recentActions() } catch (_: java.io.IOException) { /* Custom input remains available. */ }
-    }
-    return recent
-}
-
-@Composable
 private fun ColumnScope.EditTags(lab: TestSession) {
+    var managingActions by remember(lab.selected) { mutableStateOf(false) }
     val alarm = lab.tags.alarm
     var outcome by remember(lab.selected) { mutableStateOf(lab.tags.outcome) }
     var draft by remember(lab.selected) {
@@ -250,10 +246,13 @@ private fun ColumnScope.EditTags(lab: TestSession) {
                 }
             }
         } else Hint("仅修改这次测试的条件，不改变原始波形、实际结果或已保存的配置。")
-        PlanEditor(draft, { draft = it }, showDuration = false, alarm = alarm != null, recent = recentActions(lab))
+        PlanEditor(lab, draft, { draft = it }, managingActions, { managingActions = it },
+            showDuration = false, alarm = alarm != null)
     }
     Box(Modifier.padding(vertical = 12.dp)) {
-        Action("保存标签", Symbol.CHECK, !lab.busy) { lab.update(lab.tags.copy(plan = draft, outcome = outcome)) }
+        Action("保存标签", Symbol.CHECK, !lab.busy && !managingActions) {
+            lab.update(lab.tags.copy(plan = draft, outcome = outcome))
+        }
     }
 }
 
@@ -270,6 +269,9 @@ private fun ReviewPane(lab: TestSession) {
     }
     Column(Modifier.fillMaxWidth().verticalScroll(remember { ScrollState(0) }).padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val recorded = tags.recordedVersion?.let { "v${it.name} (${it.code})" } ?: "版本未知"
+        val current = AppVersion.current
+        Hint("录制 $recorded  ·  回放 v${current.name} (${current.code})")
         tags.alarm?.let {
             val actual = if (outcome == Outcome.NO_DROP) "实测误报" else "监测报警"
             Hint("$actual · ${levelNames[it.level.ordinal]}档 · 原触发点 ${formatSeconds(it.triggerNs / 1e9f)}", Peach)
@@ -298,16 +300,22 @@ private fun ReviewPane(lab: TestSession) {
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(levelNames[index], Modifier.weight(1f))
-                            Hint(if (time == null) "未触发" else formatSeconds(time / 1e9f))
+                            Hint(when {
+                                time != null -> formatSeconds(time / 1e9f)
+                                analysis.filteredSwings[index] != null -> "疑似挥舞已过滤"
+                                else -> "未触发"
+                            })
                             Spacer(Modifier.width(14.dp))
                             Text(result, color = if (correct) Mint else Peach, fontWeight = FontWeight.Bold)
                         }
                     }
                     Hint(if (tags.alarm != null) "以上为当前选区的回放结果。更改选区不会改变实测报警。"
                         else "按已应用区间判定，时间从录制开始算起。回放不响铃。")
-                    if (analysis.evidence.any { it != null }) {
-                        TextButton({ evidence = true }) { Text("查看触发依据") }
-                    }
+                }
+            }
+            if (confirmed && (analysis.evidence.any { it != null } || analysis.filteredSwings.any { it != null })) {
+                TextButton({ evidence = true }) {
+                    Text(if (analysis.filteredSwings.any { it != null }) "查看判定依据" else "查看触发依据")
                 }
             }
         }
@@ -326,19 +334,24 @@ private fun ReviewPane(lab: TestSession) {
 
 @Composable
 private fun EvidenceDialog(analysis: TrialAnalysis, close: () -> Unit) {
-    AlertDialog(onDismissRequest = close, title = { Text("首次触发依据") },
+    val filtered = analysis.filteredSwings.any { it != null }
+    AlertDialog(onDismissRequest = close, title = { Text(if (filtered) "挥舞过滤与触发依据" else "首次触发依据") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Hint("反映当前选区内的首次判定，无法证明手机已经离手。")
+                Hint("每档显示选区内的首次触发及之前首次过滤的疑似挥舞。仅凭波形无法确定手机是否离手。")
                 analysis.evidence.forEachIndexed { index, hit ->
                     HorizontalDivider()
                     Heading(levelNames[index], Symbol.LEVEL,
                         if (hit == null) "未触发" else formatSeconds(hit.triggerNs / 1e9f))
+                    analysis.filteredSwings[index]?.let { swing ->
+                        Hint("${formatSeconds(swing.supportNs / 1e9f)} · 疑似挥舞已过滤", Peach)
+                        Hint("转动达到 2.5 rad/s，连续近失重占比低于 50%。")
+                        Hint(ratioText(swing.deepDurationNs, swing.lowDurationNs))
+                    }
                     if (hit != null) {
                         val cues = listOfNotNull("转动".takeIf { hit.rotated }, "急减速".takeIf { hit.impact },
                             "趋稳".takeIf { hit.settled })
-                        Hint("低加速度持续 ${hit.lowDurationNs / 1_000_000} ms，" +
-                            "其中连续近失重最长 ${hit.deepDurationNs / 1_000_000} ms。")
+                        Hint("触发时 · " + ratioText(hit.deepDurationNs, hit.lowDurationNs))
                         if (hit.usedReboundTime) {
                             Hint(java.lang.String.format(java.util.Locale.ROOT,
                                 "回弹后确认 · 首次承托后 %.1f ms 触发", hit.confirmationNs / 1e6), Mint)
@@ -348,7 +361,14 @@ private fun EvidenceDialog(analysis: TrialAnalysis, close: () -> Unit) {
                         if (cues.isNotEmpty()) Hint("降低积分门槛的因素 · " + cues.joinToString("、"))
                     }
                 }
-                Hint("均衡档要求连续 40 ms 不高于 0.24 g，保守档要求连续 60 ms 不高于 0.20 g。灵敏档不设这项限制。")
+                Hint("均衡档要求连续 40 ms 不高于 0.24 g，保守档要求连续 60 ms 不高于 0.20 g。灵敏档不限制近失重时长，也不做挥舞过滤。")
             }
         }, confirmButton = { TextButton(close) { Text("知道了") } })
+}
+
+private fun ratioText(deepNs: Long, lowNs: Long): String {
+    // Truncate fractional percent so that a rejected 49.99% never displays as 50%.
+    val tenths = deepNs * 1000 / lowNs
+    return "最长连续近失重 ${deepNs / 1_000_000} ms / 低加速度 ${lowNs / 1_000_000} ms" +
+        "，占 ${tenths / 10}.${tenths % 10}%"
 }

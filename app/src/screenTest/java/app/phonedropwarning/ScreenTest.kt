@@ -4,20 +4,32 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
 import android.graphics.Bitmap
+import android.view.WindowManager
 import androidx.activity.compose.setContent
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [36], qualifiers = "zh-rCN-w393dp-h852dp-420dpi")
 class ScreenTest {
     @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+
+    // The index can appear before the plans and action labels finish loading.
+    // Wait for the rendered button to be enabled so clicks cannot race that IO.
+    private fun enterLab() {
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodes(hasText("开始录制") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
 
     // Only runs in this isolated JVM, with synthetic data, never inside an APK.
     private fun preview(name: String) {
@@ -64,9 +76,12 @@ class ScreenTest {
     }
 
     @Test fun planBeforeCaptureAndCancel() {
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("开始录制").fetchSemanticsNodes().isNotEmpty() }
+        enterLab()
         preview("test")
+        ui.onNodeWithText("自由挥舞").performClick().assertIsSelected()
+        ui.onNodeWithText("不适用").assertIsSelected()
+        ui.onNodeWithText("不报警").assertIsSelected()
+        ui.onNodeWithText("自由挥舞  ·  无落地").assertExists()
         ui.onNodeWithText("口袋滑落").performClick()
         ui.onNodeWithText("30").assertIsSelected()
         ui.onNodeWithText("自定").performClick()
@@ -80,6 +95,50 @@ class ScreenTest {
         ui.onNodeWithText("本次未保存").assertExists()
         ui.onNodeWithText("  记录 · 0").performClick()
         ui.onNodeWithText("暂无测试记录").assertExists()
+    }
+
+    @Test fun testAndTextEntryWindowsAllowSystemScreenshots() {
+        enterLab()
+        ui.onNodeWithText("保存配置").performClick()
+        ui.onNode(hasSetTextAction()).assertIsDisplayed()
+        ui.runOnIdle {
+            val secure = WindowManager.LayoutParams.FLAG_SECURE
+            assertEquals(0, ui.activity.window.attributes.flags and secure)
+            val dialog = requireNotNull(ShadowDialog.getLatestDialog().window)
+            assertEquals(0, dialog.attributes.flags and secure)
+        }
+    }
+
+    @Test fun swingReviewExplainsRejectionAndDistinguishesCaptureFromReplay() {
+        val store = RecordStore(File(ui.activity.noBackupFilesDir, "trials"))
+        val frames = buildList {
+            repeat(31) { i ->
+                val g = when (i) {
+                    in 0..8 -> .10
+                    in 9..20 -> .40
+                    else -> 1.0
+                }
+                add(MotionSample(false, i * 10_000_000L, 0f, 0f, (g * GRAVITY).toFloat()))
+                if (i == 3) add(MotionSample(true, 35_000_000L, 3f, 0f, 0f))
+            }
+        }
+        val id = store.save(frames, TrialTags(TrialPlan("上下挥舞", "无落地", -1, false), Outcome.NO_DROP,
+            recordedVersion = AppVersion("0.3.2-test", 4)))
+        enterLab()
+        ui.onNodeWithText("  记录 · 1").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("打开记录 $id").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("v0.3.2-test").assertExists()
+        ui.onNodeWithContentDescription("打开记录 $id").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("查看判定依据").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("录制 v0.3.2-test (4)  ·  回放 v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            .assertIsDisplayed()
+        ui.onAllNodesWithText("疑似挥舞已过滤").assertCountEquals(2)
+        ui.onNodeWithText("误报").assertExists()
+        preview("swing-review")
+        ui.onNodeWithText("查看判定依据").performScrollTo().performClick()
+        ui.onNodeWithText("挥舞过滤与触发依据").assertIsDisplayed()
+        ui.onAllNodesWithText("转动达到 2.5 rad/s，连续近失重占比低于 50%。").assertCountEquals(2)
+        ui.onAllNodesWithText("占 40.0%", substring = true).assertCountEquals(3)
     }
 
     @Test fun replayConfirmCompareAndDelete() {
@@ -97,13 +156,13 @@ class ScreenTest {
             }
         }
         val id = store.save(frames)
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 1").fetchSemanticsNodes().isNotEmpty() }
+        enterLab()
         ui.onNodeWithText("  记录 · 1").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("打开记录 $id").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("打开记录 $id").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("确实掉落").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("未分类", substring = true).assertExists()
+        ui.onNodeWithText("录制 版本未知", substring = true).assertExists()
         ui.onNodeWithText("编辑标签").performClick()
         ui.onNodeWithText("口袋滑落").performClick()
         ui.onNodeWithText("松雪").performScrollTo().performClick()
@@ -144,8 +203,7 @@ class ScreenTest {
             MotionSample(false, i * 10_000_000L, 0f, 0f, (g * GRAVITY).toFloat())
         }
         val id = store.save(frames, TrialTags(TrialPlan(surface = "床铺"), Outcome.DROP))
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 1").fetchSemanticsNodes().isNotEmpty() }
+        enterLab()
         ui.onNodeWithText("  记录 · 1").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("打开记录 $id").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription("打开记录 $id").performClick()
@@ -178,18 +236,16 @@ class ScreenTest {
 
     @Test fun singleExperimentWithNamedConfiguration() {
         val lab = (ui.activity.application as DropApp).lab
-        fun setLabel(value: String) {
+        fun setLabel(value: String, confirm: String = "保存") {
             ui.onNode(hasSetTextAction()).assertIsDisplayed()
             ui.onNode(hasSetTextAction()).performTextReplacement(value)
             ui.onNode(hasSetTextAction()).assertTextContains(value)
-            ui.onNodeWithText("保存").assertIsEnabled().performClick()
+            ui.onNodeWithText(confirm).assertIsEnabled().performClick()
             ui.onNode(hasSetTextAction()).assertDoesNotExist()
         }
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { !lab.busy }
-        ui.onNodeWithText("更多动作").performClick()
-        ui.onNodeWithText("自定义动作").performClick()
-        setLabel("动作1")
+        enterLab()
+        ui.onNodeWithText("添加动作").performClick()
+        setLabel("动作1", "添加并选中")
         ui.onNodeWithText("更多环境").performScrollTo().performClick()
         ui.onNodeWithText("自定义环境").performClick()
         setLabel("积雪土路")
@@ -213,9 +269,7 @@ class ScreenTest {
     }
 
     @Test fun quickSaveAndReusePreset() {
-        val lab = (ui.activity.application as DropApp).lab
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { !lab.busy }
+        enterLab()
         ui.onNodeWithText("保存配置").performClick()
         ui.onNode(hasSetTextAction()).performTextInput("软垫实验")
         ui.onNode(hasSetTextAction()).assertTextContains("软垫实验")
@@ -235,8 +289,8 @@ class ScreenTest {
         val old = dir.resolve(id.toString()).readBytes()
         val damaged = dir.resolve("plans")
         damaged.writeBytes(byteArrayOf(0x50, 0x44))
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("保存的配置无法读取", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        enterLab()
+        ui.onNodeWithText("保存的配置无法读取", substring = true).assertExists()
         ui.onNodeWithText("保存配置").assertIsNotEnabled()
         ui.onNodeWithText("  实验配置").performClick()
         ui.onNodeWithText("清除无法读取的配置").performClick()
@@ -263,8 +317,7 @@ class ScreenTest {
         val other = store.save(still, TrialTags(TrialPlan("主动轻放", "软垫", -1, false), Outcome.NO_DROP))
         val missed = store.save(still, TrialTags(TrialPlan("口袋滑落", "松雪", 25), Outcome.DROP))
         val falseAlarm = store.save(drop, TrialTags(TrialPlan("跑步", "无落地", -1, false), Outcome.NO_DROP))
-        ui.onNodeWithText("测试校正").performClick()
-        ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 3").fetchSemanticsNodes().isNotEmpty() }
+        enterLab()
         ui.onNodeWithText("  记录 · 3").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("仅误报").fetchSemanticsNodes().isNotEmpty() }
         preview("records")
@@ -318,10 +371,10 @@ class ScreenTest {
             ui.onNodeWithText("没有掉落").performClick()
         }
         newAlarm(1)
-        ui.onNodeWithText("更多动作").performScrollTo().performClick()
-        ui.onNodeWithText("自定义动作").performScrollTo().performClick()
+        ui.onNodeWithText("添加动作").performScrollTo().performClick()
         ui.onNode(hasSetTextAction()).performTextInput("拉上拉链")
-        ui.onNodeWithText("保存").performClick()
+        ui.onNodeWithText("添加并选中").performClick()
+        ui.onNodeWithText("拉上拉链").assertIsSelected()
         ui.onNodeWithText("保存标签").performClick()
         waitFor("原触发点")
         org.junit.Assert.assertEquals("拉上拉链", store.tags(1).plan!!.action)
@@ -348,6 +401,157 @@ class ScreenTest {
         ui.onNodeWithText("确认删除").performClick()
         waitFor("暂无测试记录")
         ui.onNodeWithText("准备一次测试").performClick()
-        ui.onNodeWithText("拉上拉链").assertDoesNotExist()
+        ui.onNodeWithText("拉上拉链").assertExists()
+    }
+
+    @Test fun actionsCanBeAddedDirectlyAndRemovedWithoutChangingOldTrialsOrPlans() {
+        val lab = (ui.activity.application as DropApp).lab
+        val store = RecordStore(File(ui.activity.noBackupFilesDir, "trials"))
+        val plan = TrialPlan(action = "戴上手套")
+        val id = store.save(listOf(MotionSample(false, 0L, 0f, 0f, 9.8f)), TrialTags(plan))
+        store.putPlan("实验甲", plan)
+        enterLab()
+        ui.onNodeWithText(plan.action).assertExists()
+        ui.onNodeWithText("添加动作").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("未分类")
+        ui.onNodeWithText("添加并选中").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("抬手")
+        ui.onNodeWithText("添加并选中").performClick()
+        waitEnabled("管理")
+        ui.onNodeWithText("抬手").assertIsSelected()
+        ui.onNodeWithText("管理").performClick()
+        ui.onNodeWithContentDescription("删除动作 直接掉落").assertDoesNotExist()
+        ui.onNodeWithContentDescription("删除动作 自由挥舞").assertDoesNotExist()
+        ui.onNodeWithContentDescription("删除动作 戴上手套").performClick()
+        waitEnabled("完成")
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("监测").performClick()
+        enterLab()
+        ui.onNodeWithText("戴上手套").assertDoesNotExist()
+        ui.onNodeWithText("抬手").assertExists()
+        org.junit.Assert.assertFalse(lab.actions.names.contains(plan.action))
+        assertEquals(plan, store.tags(id).plan)
+        assertEquals(plan, store.plans()["实验甲"])
+    }
+
+    private fun waitEnabled(text: String) = ui.waitUntil(5000) {
+        ui.onAllNodes(hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test fun onlyTwoActionsAreFixedAndUndoRestoresTheChoiceAndItsSettings() {
+        val lab = (ui.activity.application as DropApp).lab
+        enterLab()
+        val original = lab.actions.names
+        ui.onNodeWithText("放入口袋").performClick()
+        ui.onNodeWithText("不适用").assertIsSelected()
+        ui.onNodeWithText("不报警").assertIsSelected()
+        ui.onNodeWithText("管理").performClick()
+        ui.onNodeWithText("开始录制").assertIsNotEnabled()
+        ui.onNodeWithText("直接掉落").assertIsNotEnabled()
+        ui.onNodeWithText("自由挥舞").assertIsNotEnabled()
+        ui.onNodeWithText("添加动作").assertDoesNotExist()
+        preview("manage-actions")
+        ui.onNodeWithContentDescription("删除动作 放入口袋").performClick()
+        waitEnabled("撤销")
+        assertEquals("直接掉落", lab.plan.action)
+        ui.onNodeWithText("撤销").performClick()
+        waitEnabled("完成")
+        assertEquals(original, lab.actions.names)
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("开始录制").assertIsEnabled()
+        ui.onNodeWithText("放入口袋").assertIsSelected()
+        ui.onNodeWithText("不适用").assertIsSelected()
+        ui.onNodeWithText("不报警").assertIsSelected()
+        ui.onNodeWithText("管理").performClick()
+        for (name in original) {
+            ui.onNodeWithContentDescription("删除动作 $name").performClick()
+            waitEnabled("完成")
+        }
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText("监测").performClick()
+        enterLab()
+        assertEquals(emptyList<String>(), lab.actions.names)
+        ui.onNodeWithText("管理").assertDoesNotExist()
+        ui.onNodeWithText("直接掉落").assertIsSelected()
+        ui.onNodeWithText("自由挥舞").assertExists()
+        ui.onNodeWithText("添加动作").assertIsEnabled().performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("手中滑落")
+        ui.onNodeWithText("添加并选中").performClick()
+        waitEnabled("管理")
+        ui.onNodeWithText("手中滑落").assertIsSelected()
+    }
+
+    @Test fun addingAnActionOnlyAsksForItsNameAndReusesTheSelectedTestConditions() {
+        val lab = (ui.activity.application as DropApp).lab
+        enterLab()
+        ui.onNodeWithText("自定").performClick()
+        ui.onNodeWithText("+1").performScrollTo().performClick()
+        ui.onNodeWithText("松雪").performScrollTo().performClick()
+        ui.onNodeWithText("不报警").performScrollTo().performClick()
+        ui.onNodeWithText("5 秒").performScrollTo().performClick()
+        ui.onNodeWithText("添加动作").performScrollTo().performClick()
+        ui.onAllNodes(hasText("预期") and hasAnyAncestor(isDialog())).assertCountEquals(0)
+        ui.onAllNodes(hasSetTextAction()).assertCountEquals(1)
+        ui.onNode(hasSetTextAction()).performTextInput("换手")
+        ui.onNodeWithText("添加并选中").performClick()
+        waitEnabled("添加动作")
+        ui.onNodeWithText("换手").assertIsSelected()
+        assertEquals(TrialPlan("换手", "松雪", 31, false, 5), lab.plan)
+        assertEquals("换手", lab.actions.names.last())
+        ui.onNodeWithText("添加动作").performScrollTo().performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("  换手 ")
+        ui.onNodeWithText("选中已有动作").performClick()
+        assertEquals(1, lab.actions.names.count { it == "换手" })
+        ui.onNodeWithText("添加动作").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("自由挥舞")
+        ui.onNodeWithText("选中已有动作").performClick()
+        ui.onNodeWithText("自由挥舞").assertIsSelected()
+        assertEquals(TrialPlan("自由挥舞", "无落地", -1, false, 5), lab.plan)
+        preview("swing-selected")
+    }
+
+    @Test
+    fun damagedActionsRequireExplicitResetAndDoNotAffectTheOriginalRecording() {
+        val dir = ui.activity.noBackupFilesDir
+        val file = File(dir, "action-labels")
+        val broken = byteArrayOf(0x50, 0x44)
+        file.writeBytes(broken)
+        val store = RecordStore(File(dir, "trials"))
+        val old = TrialTags(TrialPlan("上下挥舞", "无落地", -1, false), recordedVersion = AppVersion("0.3.2", 5))
+        val id = store.save(listOf(MotionSample(false, 0L, 0f, 0f, 9.8f)), old)
+        enterLab()
+        ui.onNodeWithText("添加动作").assertIsNotEnabled()
+        ui.onNodeWithText("重置动作列表").performClick()
+        ui.onNodeWithText("取消").performClick()
+        org.junit.Assert.assertArrayEquals(broken, file.readBytes())
+        ui.onNodeWithText("重置动作列表").performClick()
+        ui.onNodeWithText("确认重置").performClick()
+        waitEnabled("管理")
+        assertEquals(old, store.tags(id))
+        ui.onNodeWithText("上下挥舞").assertDoesNotExist()
+        ui.onNodeWithText("重复上次").performClick()
+        ui.onNodeWithText("上下挥舞").assertIsSelected()
+        ui.onNodeWithText("直接掉落").performClick()
+        ui.onNodeWithText("上下挥舞").assertDoesNotExist()
+        assertEquals(old, store.tags(id))
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w320dp-h710dp-320dpi")
+    fun narrowGridSupportsLongLabelsWithoutHidingTheAddButton() {
+        enterLab()
+        val long = "从滑雪服的内侧口袋拿出戴着手套的手机"
+        ui.onNodeWithText("添加动作").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput(long)
+        ui.onNodeWithText("添加并选中").performClick()
+        waitEnabled("添加动作")
+        ui.onNodeWithText(long).assertIsSelected()
+        ui.onNodeWithText("添加动作").assertIsDisplayed()
+        preview("long-action")
+        ui.onNodeWithText("管理").performClick()
+        ui.onNodeWithContentDescription("删除动作 $long").performClick()
+        waitEnabled("完成")
+        ui.onNodeWithText("完成").performClick()
+        ui.onNodeWithText(long).assertDoesNotExist()
     }
 }

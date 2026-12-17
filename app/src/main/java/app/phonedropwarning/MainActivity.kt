@@ -7,7 +7,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -151,7 +150,6 @@ class MainActivity : ComponentActivity() {
         }
         if (inLab) {
             DisposableEffect(lab) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_START -> lab.enter()
@@ -164,7 +162,6 @@ class MainActivity : ComponentActivity() {
                 onDispose {
                     lifecycle.removeObserver(observer)
                     lab.leave()
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
         }

@@ -23,6 +23,7 @@ class TestSession(private val context: Context) {
     @OptIn(ExperimentalCoroutinesApi::class)
     private val disk = Dispatchers.IO.limitedParallelism(1)
     private val store by lazy { RecordStore(File(context.noBackupFilesDir, "trials")) }
+    private val labelStore by lazy { ActionLabelStore(context.noBackupFilesDir) }
     private val feed by lazy { SensorFeed(context) }
     private var clock: Job? = null
     private val buffer = ArrayList<MotionSample>()
@@ -63,6 +64,14 @@ class TestSession(private val context: Context) {
         private set
     var plansUnavailable by mutableStateOf(false)
         private set
+    internal var actions by mutableStateOf(ActionLabels())
+        private set
+    internal var actionsUnavailable by mutableStateOf(false)
+        private set
+    internal var savingActions by mutableStateOf(false)
+        private set
+    internal var actionError by mutableStateOf<String?>(null)
+        private set
     var name by mutableStateOf<String?>(null)
         private set
     var previous by mutableStateOf<TrialPlan?>(null)
@@ -97,6 +106,16 @@ class TestSession(private val context: Context) {
                 plansUnavailable = true
                 notice = "保存的配置无法读取，请打开「实验配置」处理"
             }
+            try {
+                val savedPlans = plans.values
+                actions = withContext(disk) { labelStore.load(store, savedPlans) }
+                actionsUnavailable = false
+                actionError = null
+            } catch (_: IOException) {
+                actions = ActionLabels()
+                actionsUnavailable = true
+                actionError = "无法读取动作列表，请重新进入测试页或重置动作列表。"
+            }
             if (edit != null && edit in ids && visible) {
                 val (meta, data) = withContext(disk) { store.tags(edit) to store.read(edit) }
                 if (visible && meta.alarm != null) {
@@ -124,7 +143,10 @@ class TestSession(private val context: Context) {
     fun saveAlarm(samples: List<MotionSample>, triggerNs: Long, level: Sensitivity) {
         scope.launch {
             try {
-                val snapshot = TrialTags(toNs = samples.maxOf { it.ns }, alarm = AlarmInfo(triggerNs, level))
+                val snapshot = TrialTags(
+                    toNs = samples.maxOf { it.ns }, alarm = AlarmInfo(triggerNs, level),
+                    recordedVersion = AppVersion.current,
+                )
                 val id = withContext(disk) { store.save(samples, snapshot) }
                 ids = (listOf(id) + ids).distinct()
                 unlabelled = listOf(id) + (unlabelled - id)
@@ -136,16 +158,29 @@ class TestSession(private val context: Context) {
         }
     }
 
-    // Resolve shortcuts from extant records. No separate history of text input.
-    suspend fun recentActions(): List<String> = withContext(disk) {
-        store.list().mapNotNull { id ->
-            ensureActive()
+    internal fun saveActions(next: ActionLabels) = changeActions(next, reset = false)
+    internal fun resetActions() = changeActions(ActionLabels(), reset = true)
+
+    // The action list is independent from the editor draft and the recording.
+    // A disk write here must not swallow a following tap on "保存标签".
+    private fun changeActions(next: ActionLabels, reset: Boolean) {
+        if (!visible || busy || savingActions || (step != TestStep.PLAN && step != TestStep.EDIT)) return
+        if (reset != actionsUnavailable || (!reset && actions == next)) return
+        val previous = actions
+        actions = next
+        savingActions = true
+        actionError = null
+        scope.launch {
             try {
-                store.tags(id).plan?.action?.takeIf { it !in allActions && it != "未分类" }
+                withContext(disk) { labelStore.save(next) }
+                actionsUnavailable = false
             } catch (_: IOException) {
-                null
+                actions = previous
+                actionError = "未能保存动作列表，请重试。"
+            } finally {
+                savingActions = false
             }
-        }.distinct()
+        }
     }
 
     // Freeze the exact selection in memory before handing control to the document
@@ -315,7 +350,9 @@ class TestSession(private val context: Context) {
             return
         }
         val data = buffer.toList()
-        val snapshot = TrialTags(plan = activePlan, toNs = maxOf(lastAccel, lastGyro))
+        val snapshot = TrialTags(
+            plan = activePlan, toNs = maxOf(lastAccel, lastGyro), recordedVersion = AppVersion.current,
+        )
         endCapture()
         notice = null
         io("保存失败，请检查本机可用空间后重试") {

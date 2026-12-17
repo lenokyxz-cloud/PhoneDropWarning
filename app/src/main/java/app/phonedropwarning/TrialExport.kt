@@ -20,6 +20,10 @@ internal fun exportTrials(store: RecordStore, ids: List<Int>, output: OutputStre
         val analysis = analyzeTrial(samples, tags.fromNs, end)
         text.line("trial") {
             name("sequence").value(index + 1L)
+            name("recordedVersion")
+            appVersion(tags.recordedVersion)
+            name("replayVersion")
+            appVersion(AppVersion.current)
             name("source").value(if (tags.alarm == null) "manual" else "alarm")
             name("alarm")
             val alarm = tags.alarm
@@ -50,6 +54,22 @@ internal fun exportTrials(store: RecordStore, ids: List<Int>, output: OutputStre
             Sensitivity.entries.forEachIndexed { i, level ->
                 name(level.name)
                 evidence(analysis.evidence[i])
+            }
+            endObject()
+            name("filteredSwing").beginObject()
+            Sensitivity.entries.forEachIndexed { i, level ->
+                name(level.name)
+                val swing = analysis.filteredSwings[i]
+                if (swing == null) nullValue() else {
+                    beginObject()
+                    name("startNs").value(swing.startNs)
+                    name("supportNs").value(swing.supportNs)
+                    name("lowDurationNs").value(swing.lowDurationNs)
+                    name("deepDurationNs").value(swing.deepDurationNs)
+                    name("deepRatio").value(swing.deepRatio)
+                    name("rotated").value(swing.rotated)
+                    endObject()
+                }
             }
             endObject()
             name("samples").beginArray()
@@ -100,6 +120,17 @@ private class ExportLabels {
     }
 }
 
+private fun JsonWriter.appVersion(version: AppVersion?) {
+    if (version == null) {
+        nullValue()
+        return
+    }
+    beginObject()
+    name("name").value(version.name)
+    name("code").value(version.code.toLong())
+    endObject()
+}
+
 private fun JsonWriter.metrics(analysis: TrialAnalysis) {
     name("metrics").beginObject()
     name("usable").value(analysis.usable)
@@ -125,6 +156,7 @@ private fun JsonWriter.evidence(hit: TriggerEvidence?) {
     name("supportNs").value(hit.supportNs)
     name("lowDurationNs").value(hit.lowDurationNs)
     name("deepDurationNs").value(hit.deepDurationNs)
+    name("deepRatio").value(hit.deepRatio)
     name("deficitMs").value(hit.deficitMs)
     name("requiredMs").value(hit.requiredMs)
     name("rotated").value(hit.rotated)

@@ -113,7 +113,7 @@ fun HomePage(
     if (explain && !running) {
         AlertDialog(onDismissRequest = { explain = false },
             title = { Text("仅本次监测记录报警？") },
-            text = { Text("监测时只在内存保留最近 2 秒。每次报警会把触发前最多 2 秒、后最多 1 秒的加速度和角速度、相对触发时间及灵敏度保存到本机。提前停响会缩短片段。\n\n停响后可补标签，也可稍后在「测试校正 → 记录」中查看、导出或删除。下次监测默认关闭。") },
+            text = { Text("监测时只在内存保留最近 2 秒。每次报警会把触发前最多 2 秒、后最多 1 秒的加速度和角速度、相对触发时间、灵敏度及应用版本保存到本机。提前停响会缩短片段。\n\n停响后可补标签，也可稍后在「测试校正 → 记录」中查看、导出或删除。下次监测默认关闭。") },
             confirmButton = { TextButton({ explain = false; setRecording(true) }) { Text("本次开启") } },
             dismissButton = { TextButton({ explain = false }) { Text("取消") } })
     }
@@ -171,9 +171,10 @@ fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, tonePi
             }
         }
         Panel {
-            Heading("隐私与使用", Symbol.SHIELD)
+            Heading("隐私与使用", Symbol.SHIELD, "v${AppVersion.current.name}")
             Hint("只使用加速度计和陀螺仪。不读取手机型号、位置或个人文件，不联网。日常监测不保存动作。")
-            Hint("记录报警每次需主动开启。报警片段和测试记录存于本机，只有主动导出才生成额外副本。可在「测试校正」中管理。")
+            Hint("记录报警每次需主动开启。报警片段和测试记录包含录制时的应用版本，可在「测试校正」中管理。")
+            Hint("可使用系统截图。截图可能含自填标签和波形，分享前请检查。删除记录不会清除截图和导出副本。")
             Hint("锁屏和系统省电可能延迟提醒。应用在前台响铃时，可按任一音量键停响。")
         }
         TextButton(onClick = { reset = true }, enabled = !running) { Text("恢复默认设置") }

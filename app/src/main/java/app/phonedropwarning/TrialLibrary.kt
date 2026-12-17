@@ -164,7 +164,7 @@ private fun Records(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("将$scope ${requested.size} 条记录另存为一个 JSONL 文件。")
                     if (skipped > 0) Hint("其中 $skipped 条无法读取，将跳过。", Peach)
-                    Hint("包括完整波形、相对时间、标签、实况和三档回放依据。自填文字会替换成文件内的临时编号。")
+                    Hint("包括完整波形、相对时间、标签、实况、录制和回放版本、三档判定依据。自填文字会替换成文件内的临时编号。")
                     Hint("波形可能反映个人动作。请选择本机文件夹，避免云同步。文件未加密，删除原记录不会删除副本。")
                 }
             },
@@ -243,6 +243,9 @@ private fun RecordRow(item: LibraryItem, checked: Boolean?, activate: () -> Unit
                             (plan?.action ?: if (item.tags == null) "测试记录" else "未分类"),
                             Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
+                        item.tags?.let { tags ->
+                            Hint(tags.recordedVersion?.let { "v${it.name}" } ?: "版本未知")
+                        }
                     }
                     if (plan != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

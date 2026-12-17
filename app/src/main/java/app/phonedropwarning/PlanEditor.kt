@@ -22,12 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import kotlin.math.roundToInt
 
-private val dropActions = listOf("直接掉落", "口袋滑落", "手中滑落", "坐起滑落", "贴衣滑落", "翻滚掉落")
-private val noLandingActions = listOf("上下挥舞", "放入口袋", "小臂放下", "正常起身", "快速挥舞", "跑步", "跳跃")
-internal val allActions = dropActions + "主动轻放" + noLandingActions
 internal val allSurfaces = listOf(
     "软垫", "松雪", "压实雪", "冰面", "泥土路", "草地", "沙地",
     "水泥地", "木地板", "地毯", "床铺", "手掌接住", "无落地",
@@ -36,7 +32,7 @@ private val heightPresets = listOf(10, 20, 30, 50, 100, 150, 200)
 private val durations = listOf(5, 10, 15)
 
 // Apply defaults only when switching actions. A manual override survives all other edits.
-private fun TrialPlan.selectAction(next: String): TrialPlan {
+internal fun TrialPlan.selectAction(next: String): TrialPlan {
     if (action == next) return this
     val landing = if (surface == "无落地") "软垫" else surface
     return when (next) {
@@ -50,21 +46,14 @@ private fun TrialPlan.selectAction(next: String): TrialPlan {
 
 @Composable
 fun PlanEditor(
-    plan: TrialPlan, onChange: (TrialPlan) -> Unit, showDuration: Boolean = true,
-    alarm: Boolean = false, recent: List<String> = emptyList(),
+    lab: TestSession, plan: TrialPlan, onChange: (TrialPlan) -> Unit,
+    managingActions: Boolean, onManage: (Boolean) -> Unit,
+    showDuration: Boolean = true, alarm: Boolean = false,
 ) {
     Panel {
-        val common = if (alarm) listOf("上下挥舞", "放入口袋", "小臂放下", "口袋滑落", "手中滑落")
-            else dropActions.take(4) + "正常起身"
-        PlanChoices(
-            if (alarm) "报警时的动作" else "接下来做什么", Symbol.TEST, "动作", plan.action,
-            common, allActions, columns = 3, recent = recent,
-        ) { onChange(plan.selectAction(it)) }
+        ActionChoices(lab, plan, alarm, onChange, managingActions, onManage)
         HeightEditor(plan.height) { onChange(plan.copy(height = it)) }
-        PlanChoices(
-            "落地环境", Symbol.PEAK, "环境", plan.surface,
-            allSurfaces.take(3), allSurfaces, columns = 4,
-        ) { onChange(plan.copy(surface = it)) }
+        SurfaceChoices(plan.surface) { onChange(plan.copy(surface = it)) }
         if (!alarm) HorizontalDivider(color = colors.outlineVariant)
         if (!alarm) PlanRow("预期", Symbol.BELL) {
             Choices(listOf("应报警", "不报警"), if (plan.expected) 0 else 1) {
@@ -91,38 +80,31 @@ private fun PlanRow(title: String, icon: Symbol, content: @Composable () -> Unit
 }
 
 @Composable
-private fun PlanChoices(
-    title: String, icon: Symbol, kind: String, current: String, shortcuts: List<String>,
-    options: List<String>, columns: Int, recent: List<String> = emptyList(), select: (String) -> Unit,
-) {
+private fun SurfaceChoices(current: String, select: (String) -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
+    val shortcuts = allSurfaces.take(3)
     val unset = current == "未分类"
-    val custom = current !in options && !unset
+    val custom = current !in allSurfaces && !unset
     val visible = if (current in shortcuts || unset) shortcuts
         else shortcuts.dropLast(1) + if (custom) "自定义" else current
     val selected = if (custom) visible.lastIndex else visible.indexOf(current)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Heading(title, icon)
-        Choices(visible + "更多$kind", selected, columns = columns) { index ->
+        Heading("落地环境", Symbol.PEAK)
+        Choices(visible + "更多环境", selected, columns = 4) { index ->
             when {
                 index == visible.size -> picking = true
                 custom && index == selected -> editing = true
                 else -> select(visible[index])
             }
         }
-        if (custom) Hint("自定义$kind · $current", colors.primary)
-        if (recent.isNotEmpty()) {
-            Hint("最近使用 · 自定义动作")
-            val quick = recent.take(3)
-            Choices(quick, quick.indexOf(current), columns = quick.size) { select(quick[it]) }
-        }
+        if (custom) Hint("自定义环境 · $current", colors.primary)
     }
     if (picking || editing) {
         LabelDialog(
-            title = "自定义$kind", initial = if (custom) current else "",
+            title = "自定义环境", initial = if (custom) current else "",
             onDismiss = { editing = false; picking = false },
-            presets = if (picking) recent + options else emptyList(), current = current, kind = kind,
+            presets = if (picking) allSurfaces else emptyList(), current = current, kind = "环境",
         ) {
             editing = false
             picking = false
@@ -174,17 +156,19 @@ private fun HeightEditor(height: Int, onChange: (Int) -> Unit) {
 fun LabelDialog(
     title: String, initial: String, onDismiss: () -> Unit,
     presets: List<String> = emptyList(), current: String = "", kind: String = "",
+    existingActions: List<String> = emptyList(),
     onSave: (String) -> Unit,
 ) {
     var enterText by remember { mutableStateOf(presets.isEmpty()) }
     var draft by remember(title, initial) { mutableStateOf(initial) }
     fun validLine(value: String) = value.length <= 24 &&
         value.none { it.isISOControl() || it == '\u2028' || it == '\u2029' }
-    val valid = draft.isNotBlank() && validLine(draft)
+    val valid = draft.isNotBlank() && validLine(draft) && (kind != "动作" || validActionLabel(draft.trim()))
+    val existing = draft.trim() in existingActions
     // Constrain the host window independently of the field and keyboard. Resizing
     // a wrap-content dialog as the field measures can cause repeated layouts.
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(
-        securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
     )) {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(20.dp),
             contentAlignment = Alignment.Center) {
@@ -195,13 +179,26 @@ fun LabelDialog(
                     if (!enterText) {
                         Choices(presets, presets.indexOf(current), columns = 3) { onSave(presets[it]) }
                     } else {
-                        Hint("只填写测试条件。请勿输入姓名、位置、联系方式等个人信息。")
-                        PrivateLabelField(draft) { if (validLine(it)) draft = it }
-                        Hint("${draft.length} / 24")
+                        if (kind == "动作") Hint("动作名称 · 请勿填写个人信息")
+                        else Hint("只填写测试条件。请勿输入姓名、位置、联系方式等个人信息。")
+                        PrivateLabelField(draft, if (kind == "动作") "例如，抬手取物" else "输入名称") {
+                            if (validLine(it)) draft = it
+                        }
+                        when {
+                            kind == "动作" && draft.trim() == "未分类" -> Hint("「未分类」是保留名称，请换一个名称。", Peach)
+                            existing -> Hint("这个动作已在列表中")
+                            else -> Hint("${draft.length} / 24")
+                        }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onDismiss) { Text("取消") }
-                        if (enterText) Button({ onSave(draft.trim()) }, enabled = valid) { Text("保存") }
+                        if (enterText) Button({ onSave(draft.trim()) }, enabled = valid) {
+                            Text(when {
+                                existing -> "选中已有动作"
+                                kind == "动作" -> "添加并选中"
+                                else -> "保存"
+                            })
+                        }
                         else Button({ enterText = true }) { Text(title) }
                     }
                 }
@@ -213,7 +210,7 @@ fun LabelDialog(
 // Keep drafts out of saved state and ask the keyboard not to learn from these labels.
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun PrivateLabelField(draft: String, onChange: (String) -> Unit) {
+private fun PrivateLabelField(draft: String, placeholder: String, onChange: (String) -> Unit) {
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
         InterceptPlatformTextInput(interceptor = { request, next ->
             next.startInputMethod { info ->
@@ -232,7 +229,7 @@ private fun PrivateLabelField(draft: String, onChange: (String) -> Unit) {
                 singleLine = true,
                 decorationBox = { field ->
                     Box {
-                        if (draft.isEmpty()) Text("输入名称", color = colors.secondary)
+                        if (draft.isEmpty()) Text(placeholder, color = colors.secondary)
                         field()
                     }
                 },

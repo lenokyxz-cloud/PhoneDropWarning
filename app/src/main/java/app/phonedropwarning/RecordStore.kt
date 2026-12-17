@@ -25,7 +25,8 @@ class MotionSample(val gyro: Boolean, val ns: Long, val x: Float, val y: Float, 
 /**
  * One file per completed test, accessed serially in a dedicated no-backup directory.
  * Legacy files contain only frames. V2 adds a versioned header, tags, frame count
- * and a CRC32. Alarm files additionally prefix the relative trigger and live level.
+ * and a CRC32. V3 marks alarm clips with the relative trigger and live level.
+ * V4 stores the capture build and an alarm flag for both recording paths.
  * Named plans are independent of the snapshots stored with recordings.
  */
 class RecordStore(private val dir: File) {
@@ -69,18 +70,26 @@ class RecordStore(private val dir: File) {
         val path = record(id)
         val original = load(path, keepSamples = true)
         validate(original.tags.alarm == tags.alarm)
+        validate(original.tags.recordedVersion == tags.recordedVersion)
         writeRecord(path, original.samples, tags)
     }
 
     private fun writeRecord(path: Path, samples: List<MotionSample>, tags: TrialTags?) {
         val magic = when {
             tags == null -> null
+            tags.recordedVersion != null -> VERSIONED_MAGIC
             tags.alarm != null -> ALARM_MAGIC
             else -> RECORD_MAGIC
         }
         commit(path, magic) { out ->
             if (tags != null) {
                 validateRange(tags)
+                tags.recordedVersion?.let { version ->
+                    validateVersion(version)
+                    out.writeUTF(version.name)
+                    out.writeInt(version.code)
+                    out.writeBoolean(tags.alarm != null)
+                }
                 tags.alarm?.let { alarm ->
                     validate(samples.any { !it.gyro && it.ns == alarm.triggerNs })
                     out.writeLong(alarm.triggerNs)
@@ -124,8 +133,12 @@ class RecordStore(private val dir: File) {
                 validate(stream.read() == -1)
                 Recording(TrialTags(), frames)
             } else {
-                verified(stream, RECORD_MAGIC, ALARM_MAGIC) { input, format ->
-                    val alarm = if (format == ALARM_MAGIC) {
+                verified(stream, RECORD_MAGIC, ALARM_MAGIC, VERSIONED_MAGIC) { input, format ->
+                    val version = if (format == VERSIONED_MAGIC) {
+                        AppVersion(input.readUTF(), input.readInt()).also(::validateVersion)
+                    } else null
+                    val isAlarm = if (version != null) readFlag(input) else format == ALARM_MAGIC
+                    val alarm = if (isAlarm) {
                         val trigger = input.readLong()
                         validate(trigger in 0L..MAX_NS)
                         val level = Sensitivity.entries.getOrNull(input.readUnsignedByte())
@@ -135,7 +148,7 @@ class RecordStore(private val dir: File) {
                     val plan = if (readFlag(input)) readPlan(input) else null
                     val outcome = Outcome.entries.getOrNull(input.readUnsignedByte())
                         ?: throw IOException("测试结果无效")
-                    val tags = TrialTags(plan, outcome, input.readLong(), input.readLong(), alarm)
+                    val tags = TrialTags(plan, outcome, input.readLong(), input.readLong(), alarm, version)
                     validateRange(tags)
                     Recording(tags, readFrames(input, input.readInt(), keepSamples))
                 }
@@ -253,6 +266,10 @@ class RecordStore(private val dir: File) {
         validate(tags.fromNs in 0L..MAX_NS && tags.toNs in tags.fromNs..MAX_NS)
     }
 
+    private fun validateVersion(version: AppVersion) {
+        validate(version.code > 0 && VERSION_NAME.matches(version.name))
+    }
+
     private fun commit(destination: Path, magic: Int?, write: (DataOutputStream) -> Unit) {
         val channel = FileChannel.open(pending, CREATE_NEW, WRITE)
         try {
@@ -273,12 +290,12 @@ class RecordStore(private val dir: File) {
     }
 
     private fun <T> verified(
-        stream: InputStream, magic: Int, alternate: Int = magic, read: (DataInputStream, Int) -> T,
+        stream: InputStream, vararg formats: Int, read: (DataInputStream, Int) -> T,
     ): T {
         val crc = CRC32()
         val input = DataInputStream(CheckedInputStream(stream, crc))
         val format = input.readInt()
-        validate(format == magic || format == alternate)
+        validate(format in formats)
         val result = read(input, format)
         val expected = crc.value.toInt()
         validate(input.readInt() == expected && input.read() == -1)
@@ -313,10 +330,12 @@ class RecordStore(private val dir: File) {
     private companion object {
         const val RECORD_MAGIC = 0x50445702 // PDW, format 2
         const val ALARM_MAGIC = 0x50445703 // PDW, alarm clip
+        const val VERSIONED_MAGIC = 0x50445704 // PDW, capture version + optional alarm
+        val VERSION_NAME = Regex("[0-9A-Za-z.+_-]{1,48}")
         const val PLANS_MAGIC = 0x50445002 // PDP, format 2
         const val MAX_SAMPLES = 10_000
         const val MAX_NS = 15_000_000_000L
         const val FRAME_BYTES = 1L + 8L + 3 * 4L
-        const val MAX_HEADER_BYTES = 256L // Includes the CRC and two 24-unit modified UTF strings.
+        const val MAX_HEADER_BYTES = 256L // Includes build, alarm, CRC and two 24-unit modified UTF strings.
     }
 }

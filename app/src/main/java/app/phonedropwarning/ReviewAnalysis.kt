@@ -3,6 +3,7 @@ package app.phonedropwarning
 /** Times are offsets from recording start, even when reviewing a subrange. */
 internal data class TrialAnalysis(
     val evidence: List<TriggerEvidence?>,
+    val filteredSwings: List<SwingEvidence?>,
     val usable: Boolean,
     val accelerationHz: Double?,
     val rotationHz: Double?,
@@ -103,9 +104,10 @@ internal fun analyzeTrial(samples: List<MotionSample>, fromNs: Long, toNs: Long)
         }
         previousG = value
     }
-    val hits = Sensitivity.entries.map { firstEvidence(samples, it, fromNs, toNs) }
+    val decisions = Sensitivity.entries.map { replayDecision(samples, it, fromNs, toNs) }
     return TrialAnalysis(
-        hits, usable, acceleration.hz(), rotation.hz(), minimumG, peakG, peakSpin,
+        decisions.map { it.hit }, decisions.map { it.filteredSwing },
+        usable, acceleration.hz(), rotation.hz(), minimumG, peakG, peakSpin,
         longest, largest, gaps,
     )
 }

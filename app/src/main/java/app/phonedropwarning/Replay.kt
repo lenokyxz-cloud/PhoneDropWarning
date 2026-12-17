@@ -10,10 +10,17 @@ internal fun firstDetection(
 
 internal fun firstEvidence(
     samples: List<MotionSample>, sensitivity: Sensitivity, fromNs: Long, toNs: Long,
-): TriggerEvidence? {
+): TriggerEvidence? = replayDecision(samples, sensitivity, fromNs, toNs).hit
+
+/** Only the first filtered candidate before the first hit is reported. Both may be present. */
+internal data class ReplayDecision(val hit: TriggerEvidence?, val filteredSwing: SwingEvidence?)
+
+internal fun replayDecision(
+    samples: List<MotionSample>, sensitivity: Sensitivity, fromNs: Long, toNs: Long,
+): ReplayDecision {
     val probe = DropDetector.ReplayProbe()
     replayUntilHit(samples, sensitivity, fromNs, toNs, probe)
-    return probe.hit
+    return ReplayDecision(probe.hit, probe.filteredSwing)
 }
 
 private fun replayUntilHit(

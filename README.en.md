@@ -4,7 +4,9 @@
 
 A phone can slip out of a jacket pocket and disappear into soft snow without a sound. PhoneDropWarning is an Android app that plays a sound you choose when it detects a likely drop, so you can turn back and follow the sound.
 
-**v0.3.1 is a debug APK with a Simplified Chinese interface.** Physical device testing is still pending. Screen-off alerts may be late or missed. Detection and audibility in snow remain unverified.
+**The v0.3.3 development build is a debug APK with a Simplified Chinese interface.** Physical device testing is still pending. Screen-off alerts may be late or missed. Detection and audibility in snow remain unverified.
+
+This update changes only the action labels. Detection, sounds, capture and replay version tracking, and the export format are unchanged.
 
 The [local development guide](LOCAL-DEVELOPMENT.md) is in Chinese.
 
@@ -38,7 +40,14 @@ Sensitivity changes the detection thresholds. It does not set a minimum drop hei
 
 **Everyday monitoring saves no motion history by default.** To investigate possible false alarms, enable **记录报警** before starting a session. This choice lasts for that session only. The app keeps up to two seconds of recent motion in memory and discards older samples. An alert adds up to one second of motion after the trigger. Silencing the alert or ending monitoring early shortens that interval.
 
-The app saves the alert clip, relative trigger time, and sensitivity used. Ending monitoring clears the buffer and resets the recording switch. After silencing the alert, label the action and actual outcome on the home screen or later in **测试校正 → 记录**. Custom actions from existing records appear as shortcuts until their last source record is deleted.
+The app saves the alert clip, relative trigger time, and sensitivity used. Ending monitoring clears the buffer and resets the recording switch. After silencing the alert, label the action and actual outcome on the home screen or later in **测试校正 → 记录**.
+
+Manual tests and alert labeling share a three-column grid of matching action buttons. Only **直接掉落** (direct drop) and **自由挥舞** (free swing) are fixed. You can remove the three starter examples **手中滑落** (slip from hand), **口袋滑落** (slip from pocket) and **放入口袋** (put in pocket).
+
+- Tap **添加动作** at the end of the grid, enter just a name, then tap **添加并选中**. If the name already exists, tap **选中已有动作**. The test settings for expected outcome, duration, surface and height remain below the grid.
+- Tap **管理**, then tap a label with a minus sign to remove it. You can undo the most recent removal. Tap **完成** to exit. Changes leave saved plans and recordings intact, including the original name **上下挥舞** (up-and-down swing) in older recordings.
+
+Upgrading from 0.3.2 keeps your saved custom labels. Beyond the starter examples, earlier presets carry over if they appear in a recording or a saved plan and you have kept them on the list. You can add other presets by name.
 
 **Manual tests** require you to stop monitoring first. Choose an action, height, surface, expected result, and duration. Save a plan to reuse, edit, or delete later. Custom plan names, actions, and surfaces are limited to 24 UTF-16 code units each. Keep personal information out of these fields.
 
@@ -46,17 +55,21 @@ Start each test manually. A three-second countdown precedes a 5-, 10-, or 15-sec
 
 Both kinds of records contain three-axis readings and relative sample times. Manual tests also include the selected test conditions. The app keeps originals in private storage, excludes them from backup, and creates a copy only when you confirm an export. It requires no account, microphone, or network access.
 
+New records keep the app version used to capture them. Replay uses the installed version, currently `0.3.3` (version code `6`). Older recordings without a capture version stay marked unknown, even after label or interval edits.
+
 ## Comparing the three settings
 
 Use a protected test device and a thick mat in a controlled setting. Mark the actual outcome separately from your prediction. Select a waveform interval to compare the three settings and inspect acceleration and angular speed statistics. The app saves your labels and interval while keeping the full recording.
 
-The presets for waving up and down (上下挥舞), putting the phone in a pocket (放入口袋) and lowering the forearm (小臂放下) assume no landing and no expected alert. After confirming the outcome, tap **查看触发依据** to inspect the first trigger at each setting. The evidence explains the detector's decision but cannot establish whether you let go of the phone.
+After labeling the outcome, tap **查看判定依据** or **查看触发依据** to see the first trigger at each setting and the first candidate filtered as a possible swing before that trigger. If no trigger occurs, the first filtered candidate in the selected interval is still available. Neither decision proves whether you released the phone.
 
 Balanced requires at least 40 continuous milliseconds at or below 0.24 g. Conservative requires 60 ms at or below 0.20 g. Rotation, braking and settling cannot override these checks. Sensitive has no minimum near-weightless duration for ordinary detection.
 
+**Swing filter.** Balanced and Conservative discard a candidate when support first returns if angular speed reached 2.5 rad/s during low acceleration and the longest continuous near-weightless interval covered less than half of that span. Exactly half still qualifies for review. Sensitive and phones without a gyroscope skip this check. The filter may miss a spinning, partially supported slide or still allow a false alert during a swing.
+
 **A rebound can allow up to 60 ms of extra review.** The usual review window ends 220 ms after support first returns. To qualify for 280 ms, the same event must include at least 100 continuous milliseconds of near-weightlessness (≤0.20 g on Conservative, ≤0.24 g otherwise) before support returns. Acceleration must then reach at least 1.8 g, possibly on the first supported sample, and fall below 0.80 g within the original 220 ms. Further rebounds never restart the clock. The detector triggers as soon as the existing low-acceleration, integrated deficit and support checks pass.
 
-Filter recordings and delete one, several, or all. Deleting recordings removes their labels and leaves separately saved plans intact. Older recordings start uncategorized and can be labeled later. Manual tests and replay are silent. There is no batch recording or automatic tuning. Use live monitoring to check alert timing and audibility.
+Filter recordings and delete one, several, or all. Deleting recordings removes their labels and leaves separately saved plans intact. Manual tests and replay are silent. There is no batch recording or automatic tuning. Use live monitoring to check alert timing and audibility.
 
 ## Exporting alert clips and manual tests
 
@@ -64,9 +77,11 @@ An alert marked **没有掉落** (no drop) remains a live false alarm in the **�
 
 Go to **测试校正 → 记录 → 导出**. In multi-select mode, only selected records are exported. Otherwise the current filter applies, or all recordings if no filter is active. Damaged records are skipped. Confirm the scope and pick a local folder in the system Save As dialog. No new permissions are required.
 
-The [export format](docs/EXPORT.md) is a single unencrypted UTF-8 `.jsonl` file with one line per recording and a final completion marker. Each record includes the **full recorded waveform** in original order with relative time in ns and raw readings in m/s² and rad/s, plus the review interval, expected and actual outcomes, and the reasons for each setting's first trigger. Alert clips also include the original sensitivity and relative trigger time.
+The [export format](docs/EXPORT.md) is a single unencrypted UTF-8 `.jsonl` file with one line per recording and a final completion marker. Each record includes the **full recorded waveform** in original order with relative time in ns and raw readings in m/s² and rad/s, plus the review interval, expected and actual outcomes, capture and replay versions, and evidence for triggers and filtered swings at each setting. Alert clips also include the original sensitivity and relative trigger time.
 
-Preset actions and surfaces retain their names. Custom labels always become temporary category numbers specific to that file. Local record numbers, plan names, current preferences, absolute timestamps, device details, and personal identifiers are omitted. Waveforms may still reveal movement patterns. A file provider may sync the copy. Manage it separately, including any partial file left after an interruption. Deleting the original in the app leaves the copy intact.
+Preset actions and surfaces retain their names. Custom labels, including saved actions, always become temporary category numbers specific to that file. Local record numbers, plan names, current preferences, absolute timestamps, device details, and personal identifiers are omitted. Waveforms may still reveal movement patterns. A file provider may sync the copy. Manage it separately, including any partial file left after an interruption. Deleting the original in the app leaves the copy intact.
+
+**Android screenshots** can include the app and its label editor. The app itself takes no screenshots and requests no extra permissions. Check for personal text, waveforms and notifications before sharing.
 
 ## Why soft snow is difficult
 

@@ -175,6 +175,46 @@ class RecordStoreTest {
         assertTrue(dir.list()!!.isEmpty())
     }
 
+    @Test fun captureBuildIsImmutableForManualAlarmAndUnversionedRecords() {
+        val frames = listOf(sample(0), sample(12, true), sample(25))
+        val old = AppVersion("0.3.2", 5)
+        val current = AppVersion.current
+        assertEquals(BuildConfig.VERSION_NAME, current.name)
+        assertEquals(BuildConfig.VERSION_CODE, current.code)
+        for (version in listOf(null, old, AppVersion("0.3.2-test", 10))) {
+            for (alarm in listOf(null, AlarmInfo(25, Sensitivity.BALANCED))) {
+                val tags = TrialTags(TrialPlan(), alarm = alarm, recordedVersion = version)
+                val id = store.save(frames, tags)
+                val reopened = RecordStore(dir)
+                assertEquals(tags, reopened.tags(id))
+                val edit = tags.copy(plan = TrialPlan("上下挥舞"), outcome = Outcome.NO_DROP, fromNs = 12, toNs = 25)
+                reopened.updateTags(id, edit)
+                val changed = edit.copy(recordedVersion = if (version == null) current else null)
+                assertThrows(IOException::class.java) { reopened.updateTags(id, changed) }
+                assertEquals(edit, RecordStore(dir).tags(id))
+                assertFrames(frames, reopened.read(id))
+            }
+        }
+    }
+
+    @Test fun versionHeaderIsBoundedAndCoveredByTheChecksum() {
+        val frames = listOf(sample(0))
+        val plan = TrialPlan("山".repeat(24), "雪".repeat(24))
+        val tags = TrialTags(plan, alarm = AlarmInfo(0, Sensitivity.SENSITIVE),
+            recordedVersion = AppVersion("1".repeat(48), 5))
+        val id = store.save(frames, tags)
+        assertEquals(tags, store.tags(id))
+        RandomAccessFile(File(dir, id.toString()), "rw").use {
+            it.seek(6) // magic + UTF length
+            it.writeByte('2'.code)
+        }
+        assertThrows(IOException::class.java) { store.tags(id) }
+        for (invalid in listOf(AppVersion("1".repeat(49), 1), AppVersion("1", 0), AppVersion("1\n", 1))) {
+            assertThrows(IOException::class.java) { store.save(frames, tags.copy(recordedVersion = invalid)) }
+        }
+        assertEquals(listOf(id), store.list())
+    }
+
     @Test fun taggedRecordsKeepAllSamplesEvenWhenTheSelectedIntervalChanges() {
         val frames = listOf(
             MotionSample(true, 0, 0f, -0f, -1.25f),

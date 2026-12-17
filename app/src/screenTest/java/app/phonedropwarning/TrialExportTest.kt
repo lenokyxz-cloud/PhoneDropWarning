@@ -53,8 +53,54 @@ class TrialExportTest {
             assertEquals("trial", trial.getString("type"))
             assertEquals(i + 1, trial.getInt("sequence"))
             assertEquals(setOf("type", "version", "sequence", "source", "alarm", "plan", "outcome",
-                "fromNs", "toNs", "metrics", "replay", "samples"), trial.keys().asSequence().toSet())
+                "recordedVersion", "replayVersion", "filteredSwing", "fromNs", "toNs", "metrics",
+                "replay", "samples"), trial.keys().asSequence().toSet())
+            val replayVersion = trial.getJSONObject("replayVersion")
+            assertEquals(BuildConfig.VERSION_NAME, replayVersion.getString("name"))
+            assertEquals(BuildConfig.VERSION_CODE, replayVersion.getInt("code"))
         }
+    }
+
+    @Test fun exportKeepsCaptureAndReplayBuildsDistinctAcrossEditsAndUpgrades() {
+        val capture = AppVersion("0.3.2-preview", 4)
+        val ids = listOf(null, AlarmInfo(260_000_000, Sensitivity.BALANCED)).map { alarm ->
+            val id = store.save(samples, TrialTags(alarm = alarm, recordedVersion = capture))
+            store.updateTags(id, store.tags(id).copy(plan = TrialPlan(), fromNs = 10_000_000))
+            id
+        }
+        val legacy = store.save(samples)
+        store.updateTags(legacy, store.tags(legacy).copy(outcome = Outcome.NO_DROP))
+        val rows = export(ids[0], ids[1], legacy)
+        for (row in rows.take(2)) {
+            val version = row.getJSONObject("recordedVersion")
+            assertEquals(capture.name, version.getString("name"))
+            assertEquals(capture.code, version.getInt("code"))
+        }
+        assertTrue(rows.last().isNull("recordedVersion"))
+    }
+
+    @Test fun filteredCandidateAndLaterHitHaveSeparateEvidence() {
+        val swing = buildList {
+            for (i in 0..21) {
+                val g = if (i <= 8) .1 else if (i <= 20) .4 else 1.0
+                add(MotionSample(false, i * 10_000_000L, 0f, 0f, (g * GRAVITY).toFloat()))
+                if (i == 3) add(MotionSample(true, 35_000_000L, 3f, 0f, 0f))
+            }
+        }
+        val later = samples.map { MotionSample(it.gyro, it.ns + 300_000_000L, it.x, it.y, it.z) }
+        val id = store.save(swing + later, TrialTags(recordedVersion = AppVersion.current))
+        val row = export(id).single()
+        val filtered = row.getJSONObject("filteredSwing")
+        assertTrue(filtered.isNull("SENSITIVE"))
+        val skipped = filtered.getJSONObject("BALANCED")
+        assertEquals(.4, skipped.getDouble("deepRatio"), 1e-9)
+        assertEquals(210_000_000L, skipped.getLong("supportNs"))
+        assertTrue(skipped.getBoolean("rotated"))
+        val hit = row.getJSONObject("replay").getJSONObject("BALANCED")
+        assertEquals(1.0, hit.getDouble("deepRatio"), 1e-9)
+        assertEquals(560_000_000L, hit.getLong("triggerNs"))
+        store.updateTags(id, store.tags(id).copy(fromNs = 300_000_000L))
+        assertTrue(export(id).single().getJSONObject("filteredSwing").isNull("BALANCED"))
     }
 
     @Test fun completeWaveformAndReplayOfOnlyTheSelectedInterval() {
