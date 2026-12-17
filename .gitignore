@@ -21,6 +21,7 @@ keystore.properties
 *.hprof
 *.log
 *.csv
+*.jsonl
 *.trace
 /captures/
 /recordings/

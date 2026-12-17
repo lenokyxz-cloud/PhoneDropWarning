@@ -25,6 +25,7 @@ data class MonitorStatus(
     val hasGyro: Boolean = false,
     val startedAtMs: Long = 0L,
     val message: String? = null,
+    val recordAlarms: Boolean = false,
 )
 
 /** Commands, sensor events, audio focus changes and the watchdog all run on main. */
@@ -44,12 +45,20 @@ class MonitorService : Service() {
 
         // Only an explicit in-process start can authorize sampling. No intent
         // redelivery, old notification, or process recreation can re-arm it.
-        private var requested: Pair<Sensitivity, Tone>? = null
+        private data class Session(
+            val level: Sensitivity, val tone: Tone, val sound: AlertProfile, val recordAlarms: Boolean,
+        )
+        private var requested: Session? = null
 
-        fun start(context: Context, sensitivity: Sensitivity, tone: Tone) {
+        fun start(
+            context: Context, sensitivity: Sensitivity, tone: Tone,
+            sound: AlertProfile = AlertProfile(), recordAlarms: Boolean = false,
+        ) {
             if (state.value.running) return
-            requested = sensitivity to tone
-            state.value = MonitorStatus(running = true, startedAtMs = SystemClock.elapsedRealtime())
+            requested = Session(sensitivity, tone, sound, recordAlarms)
+            state.value = MonitorStatus(
+                running = true, startedAtMs = SystemClock.elapsedRealtime(), recordAlarms = recordAlarms,
+            )
             try {
                 checkNotNull(context.startForegroundService(command(context, START)))
             } catch (_: RuntimeException) {
@@ -82,7 +91,10 @@ class MonitorService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var feed: SensorFeed? = null
     private var detector: DropDetector? = null
+    private var alarmBuffer: AlarmBuffer? = null
+    private val captureTimeout = Runnable { submitAlarm() }
     private var tone = Tone.ECHO
+    private var profile = AlertProfile()
     private val sound by lazy {
         AlertSound(this).apply { onInterrupted = { reportAudioFailure(INTERRUPTED) } }
     }
@@ -104,9 +116,10 @@ class MonitorService : Service() {
     }
 
     private fun begin() {
-        val (level, selectedTone) = requested ?: return
+        val (level, selectedTone, selectedSound, recordAlarms) = requested ?: return
         requested = null
         tone = selectedTone
+        profile = selectedSound
         val current = DropDetector(level)
         detector = current
         try {
@@ -118,16 +131,23 @@ class MonitorService : Service() {
             val sensors = SensorFeed(this)
             feed = sensors
             acceptFromNs = SystemClock.elapsedRealtimeNanos()
-            val started = sensors.start { gyro, ns, x, y, z ->
-                if (detector === current && !state.value.ringing && ns >= acceptFromNs &&
-                    SystemClock.elapsedRealtimeNanos() - ns < STALL_NS
-                ) {
-                    val norm = magnitude(x, y, z)
-                    if (gyro) {
-                        if (!settling) current.rotation(ns, norm)
-                    } else if (norm.isFinite()) {
-                        acceleration(current, ns, norm / GRAVITY)
-                    }
+            alarmBuffer = if (recordAlarms) AlarmBuffer(acceptFromNs) else null
+            val started = sensors.start sample@{ gyro, ns, x, y, z ->
+                if (detector !== current || SystemClock.elapsedRealtimeNanos() - ns >= STALL_NS) return@sample
+                if (state.value.ringing) {
+                    // The detector window was reset on trigger. A pending clip still
+                    // accepts post-trigger data, including delayed sensor batches.
+                    val buffer = alarmBuffer
+                    if (buffer?.capturing == true) buffer.add(gyro, ns, x, y, z)
+                    return@sample
+                }
+                if (ns < acceptFromNs) return@sample
+                if (!settling) alarmBuffer?.add(gyro, ns, x, y, z)
+                val norm = magnitude(x, y, z)
+                if (gyro) {
+                    if (!settling) current.rotation(ns, norm)
+                } else if (norm.isFinite()) {
+                    acceleration(current, ns, norm / GRAVITY)
                 }
             }
             if (!started) {
@@ -161,8 +181,12 @@ class MonitorService : Service() {
             if (!publish(state.value.copy(message = null))) return
         }
         if (current.acceleration(ns, g)) {
+            alarmBuffer?.let { buffer ->
+                buffer.trigger(ns)
+                if (buffer.capturing) handler.postDelayed(captureTimeout, AlarmBuffer.POST_NS / 1_000_000L)
+            }
             clearWindow()
-            if (publish(state.value.copy(ringing = true, message = null)) && !sound.play(tone, true)) {
+            if (publish(state.value.copy(ringing = true, message = null)) && !sound.play(tone, true, profile)) {
                 reportAudioFailure("无法播放提示音，请检查音频输出")
             }
         }
@@ -172,6 +196,7 @@ class MonitorService : Service() {
         override fun run() {
             if (detector == null) return
             val snapshot = state.value
+            alarmBuffer?.expire(SystemClock.elapsedRealtimeNanos())
             if (!snapshot.ringing && snapshot.message != STALLED &&
                 SystemClock.elapsedRealtimeNanos() - maxOf(lastAccelNs, acceptFromNs) >= STALL_NS
             ) {
@@ -194,9 +219,18 @@ class MonitorService : Service() {
         if (state.value.ringing) publish(state.value.copy(message = message))
     }
 
+    private fun submitAlarm() {
+        val buffer = alarmBuffer ?: return
+        handler.removeCallbacks(captureTimeout)
+        val clip = buffer.take() ?: return
+        val level = detector?.sensitivity ?: return
+        (application as DropApp).lab.saveAlarm(clip.samples, clip.triggerNs, level)
+    }
+
     private fun silenceAlarm() {
         if (!state.value.ringing) return
         sound.stop()
+        submitAlarm()
         clearWindow()
         settling = true
         publish(state.value.copy(ringing = false, message = "等待手机稳定后继续监测"))
@@ -210,6 +244,8 @@ class MonitorService : Service() {
     }
 
     private fun release() {
+        submitAlarm()
+        alarmBuffer = null
         detector?.reset()
         detector = null
         handler.removeCallbacksAndMessages(null)

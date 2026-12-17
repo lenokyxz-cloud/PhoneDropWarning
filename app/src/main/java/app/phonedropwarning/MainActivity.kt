@@ -3,6 +3,7 @@ package app.phonedropwarning
 import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -21,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,17 +32,7 @@ import androidx.lifecycle.LifecycleEventObserver
 
 class DropApp : Application() {
     val lab by lazy { TestSession(this) }
-    val options = Options()
-}
-
-class Options {
-    var tone by mutableStateOf(Tone.ECHO)
-    var level by mutableStateOf(Sensitivity.BALANCED)
-    var style by mutableIntStateOf(0)
-    var hue by mutableFloatStateOf(184f)
-    var light by mutableFloatStateOf(.89f)
-    val plainColor get() = Color.hsv(hue, .23f, light)
-    val darkSky get() = style == 2 || (style == 3 && plainColor.luminance() < .32f)
+    val options by lazy { Options(this) }
 }
 
 val toneNames = listOf("山谷回声", "双音信号", "高山哨声")
@@ -54,6 +44,24 @@ class MainActivity : ComponentActivity() {
     private var notifications by mutableStateOf(true)
     private var swallowedKey = 0
     private var pendingStart = false
+    private val createExport = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
+        app.lab.finishExport(uri, launchFailed = result.resultCode == RESULT_OK && uri == null)
+    }
+
+    private fun exportRecords(ids: List<Int>) {
+        if (!app.lab.beginExport(ids)) return
+        try {
+            createExport.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                putExtra(Intent.EXTRA_TITLE, "PhoneDropWarning.jsonl")
+            })
+        } catch (_: RuntimeException) {
+            app.lab.finishExport(null, launchFailed = true)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -104,14 +112,19 @@ class MainActivity : ComponentActivity() {
         val state by MonitorService.status.collectAsState()
         val options = app.options
         val lab = app.lab
-        var tab by remember { mutableIntStateOf(0) }
+        var tab by remember { mutableIntStateOf(if (lab.choosingFile) 1 else 0) }
+        var recordNext by remember { mutableStateOf(false) }
         var tonePicker by remember { mutableStateOf(false) }
         val inLab = tab == 1 && !state.ringing
+        LaunchedEffect(state.ringing) {
+            if (state.ringing && state.recordAlarms && !lab.choosingFile) tab = 0
+        }
         val dark = !state.ringing && (inLab || options.style == 2)
         val start = {
             if (!lab.capturing && tab == 0 && !isFinishing) {
                 preview.stop()
-                MonitorService.start(this, options.level, options.tone)
+                MonitorService.start(this, options.level, options.tone, options.sound, recordNext)
+                recordNext = false
             }
         }
         val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -158,7 +171,7 @@ class MainActivity : ComponentActivity() {
         BackHandler(enabled = !state.ringing && tab != 0) {
             when {
                 inLab && lab.capturing -> lab.cancel()
-                inLab && lab.step != TestStep.PLAN -> lab.navigate(TestStep.PLAN)
+                inLab && lab.step != TestStep.PLAN -> lab.back()
                 else -> tab = 0
             }
         }
@@ -172,9 +185,13 @@ class MainActivity : ComponentActivity() {
                     .navigationBarsPadding().imePadding()) {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         when (tab) {
-                            0 -> HomePage(state, options, notifications, toggle) { tonePicker = true }
-                            1 -> TestPage(lab, state.running) { tab = 0 }
-                            2 -> SettingsPage(options, state.running) { tonePicker = true }
+                            0 -> HomePage(state, options, notifications, toggle, { tonePicker = true },
+                                lab, recordNext, { recordNext = it }) { id ->
+                                lab.requestAlarmEdit(id)
+                                tab = 1
+                            }
+                            1 -> TestPage(lab, state.running, ::exportRecords) { tab = 0 }
+                            2 -> SettingsPage(options, state.running, preview) { tonePicker = true }
                         }
                     }
                     if (!inLab || !lab.capturing) Navigation(tab) { tab = it }

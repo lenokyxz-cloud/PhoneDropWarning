@@ -2,6 +2,8 @@ package app.phonedropwarning
 
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Looper
 import android.os.SystemClock
 import java.io.File
@@ -34,10 +36,10 @@ class LifecycleTest {
         sensors.sendSensorEventToListeners(e, accel)
     }
 
-    private fun awaitIO() {
+    private fun awaitIO(lab: TestSession = app.lab) {
         repeat(400) {
             main.idle()
-            if (!app.lab.busy) return
+            if (!lab.busy) return
             Thread.sleep(5)
         }
         fail("Recording IO did not finish")
@@ -108,6 +110,56 @@ class LifecycleTest {
         lab.leave()
     }
 
+    @Test fun configuredSingleRecordingPersistsAcrossSessionsAndCanBeReclassified() {
+        sensors.addSensor(accel)
+        val lab = app.lab
+        lab.enter()
+        awaitIO()
+        val plan = TrialPlan("动作1", "土路", 31, true, 5)
+        lab.selectPlan(plan)
+        lab.savePlan("口袋测试")
+        awaitIO()
+        lab.prepare()
+        main.idleFor(3100, TimeUnit.MILLISECONDS)
+        assertEquals(TestStep.RECORDING, lab.step)
+        repeat(24) { emit(1f) }
+        repeat(16) { emit(.05f) }
+        repeat(20) { emit(1f) }
+        main.idleFor(4500, TimeUnit.MILLISECONDS)
+        awaitIO()
+        assertEquals(TestStep.REVIEW, lab.step)
+        assertEquals(plan, lab.tags.plan)
+        assertEquals(Outcome.UNKNOWN, lab.tags.outcome)
+        assertTrue(sensors.listeners.isEmpty())
+        val original = lab.samples
+        val changed = lab.tags.copy(outcome = Outcome.NO_DROP, fromNs = 100_000_000L, toNs = 330_000_000L)
+        lab.update(changed)
+        awaitIO()
+        assertEquals(changed, lab.tags)
+        val id = lab.selected
+        lab.leave()
+        val next = TestSession(app)
+        next.enter()
+        awaitIO(next)
+        assertEquals(plan, next.plans["口袋测试"])
+        assertEquals(plan, next.previous)
+        next.navigate(TestStep.LIBRARY)
+        next.open(id)
+        awaitIO(next)
+        assertEquals(changed, next.tags)
+        assertEquals(original.size, next.samples.size)
+        assertEquals(original.last().ns, next.samples.last().ns)
+        assertNull(firstDetection(next.samples, Sensitivity.BALANCED, changed.fromNs, changed.toNs))
+        assertNotNull(firstDetection(next.samples, Sensitivity.BALANCED))
+        next.delete(id)
+        awaitIO(next)
+        assertTrue(next.ids.isEmpty())
+        assertNull(next.previous)
+        assertEquals(plan, next.plans["口袋测试"])
+        next.leave()
+        assertTrue(sensors.listeners.isEmpty())
+    }
+
     @Test fun unavailableAccelerometerReturnsToPlan() {
         sensors.setForceListenersToFail(true)
         app.lab.enter()
@@ -118,6 +170,36 @@ class LifecycleTest {
         assertTrue(sensors.listeners.isEmpty())
         assertTrue(app.lab.ids.isEmpty())
         app.lab.leave()
+    }
+
+    @Test
+    @Config(shadows = [AudioOptionsTest.PcmTrack::class])
+    fun outdoorAlarmStaysActiveUntilAcknowledged() {
+        sensors.addSensor(accel)
+        val audio = shadowOf(requireNotNull(app.getSystemService(AudioManager::class.java)))
+        val controller = Robolectric.buildService(MonitorService::class.java).create()
+        val service = controller.get()
+        fun deliver() = service.onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+        try {
+            MonitorService.start(app, Sensitivity.BALANCED, Tone.DOUBLE, AlertProfile(true, 80, 5))
+            deliver()
+            emit(1f)
+            repeat(16) { emit(.05f) }
+            repeat(10) { emit(1f) }
+            val focus = audio.lastAudioFocusRequest.audioFocusRequest
+            assertEquals(AudioAttributes.USAGE_ALARM, focus.audioAttributes.usage)
+            main.idleFor(2, TimeUnit.MINUTES)
+            assertTrue(MonitorService.status.value.ringing)
+            assertNull(MonitorService.status.value.message)
+            assertNull(audio.lastAbandonedAudioFocusRequest)
+            MonitorService.silence(app)
+            deliver()
+            assertEquals(focus, audio.lastAbandonedAudioFocusRequest)
+            assertFalse(MonitorService.status.value.ringing)
+            assertTrue(MonitorService.status.value.running)
+        } finally {
+            controller.destroy()
+        }
     }
 
     @Test fun monitorRearmsAndNeverPersists() {
@@ -156,5 +238,99 @@ class LifecycleTest {
         assertFalse(MonitorService.status.value.running)
         assertFalse(File(app.noBackupFilesDir, "trials").exists())
         controller.destroy()
+    }
+
+    @Test fun recordingIsSessionScopedAndSavesOncePerAlarmEvenWhenSilencedEarly() {
+        sensors.addSensor(accel)
+        val controller = Robolectric.buildService(MonitorService::class.java).create()
+        val service = controller.get()
+        fun deliver() = service.onStartCommand(shadowOf(app).nextStartedService, 0, 1)
+        fun awaitAlarm(count: Int) {
+            repeat(500) {
+                main.idle()
+                if (app.lab.unlabelled.size == count) return
+                Thread.sleep(5)
+            }
+            fail("Alarm clip was not submitted")
+        }
+        val store = RecordStore(File(app.noBackupFilesDir, "trials"))
+        try {
+            MonitorService.start(app, Sensitivity.BALANCED, Tone.ECHO, recordAlarms = true)
+            deliver()
+            assertTrue(MonitorService.status.value.recordAlarms)
+            repeat(255) { emit(1f) }
+            repeat(32) { emit(3.1f / GRAVITY.toFloat()) }
+            repeat(15) { emit(1f) }
+            assertFalse(MonitorService.status.value.ringing)
+            assertTrue(store.list().isEmpty())
+            repeat(16) { emit(.05f) }
+            repeat(7) { emit(1f) }
+            assertTrue(MonitorService.status.value.ringing)
+            repeat(105) { emit(1f) }
+            awaitAlarm(1)
+            val id = store.list().single()
+            val first = store.tags(id)
+            assertEquals(AlarmInfo(2_000_000_000L, Sensitivity.BALANCED), first.alarm)
+            assertEquals(Outcome.UNKNOWN, first.outcome)
+            assertNull(first.plan)
+            assertTrue(first.toNs in 2_950_000_000L..3_000_000_000L)
+            assertEquals(first.alarm?.triggerNs, firstDetection(store.read(id), Sensitivity.BALANCED))
+            MonitorService.silence(app)
+            deliver()
+            repeat(60) { emit(1f) }
+            repeat(16) { emit(.06f) }
+            repeat(7) { emit(1f) }
+            assertTrue(MonitorService.status.value.ringing)
+            MonitorService.silence(app)
+            deliver()
+            awaitAlarm(2)
+            val early = store.tags(store.list().first())
+            assertTrue(early.toNs - early.alarm!!.triggerNs in 0L..20_000_000L)
+            main.idleFor(2, TimeUnit.SECONDS)
+            MonitorService.stop(app)
+            deliver()
+            assertFalse(MonitorService.status.value.recordAlarms)
+            assertEquals(2, store.list().size)
+            assertEquals(store.list(), app.lab.unlabelled)
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun exportKeepsTheOriginalSelectionAcrossFilePickerAndNeverRetriesWithoutConsent() {
+        val store = RecordStore(File(app.noBackupFilesDir, "trials"))
+        val data = listOf(MotionSample(false, 0, 1f, 2f, 3f))
+        val other = store.save(data)
+        val wanted = store.save(data, TrialTags(TrialPlan("放入口袋", "无落地", -1, false)))
+        val lab = app.lab
+        lab.enter()
+        awaitIO()
+        lab.navigate(TestStep.LIBRARY)
+        assertFalse(lab.beginExport(emptyList()))
+        assertTrue(lab.beginExport(listOf(wanted)))
+        lab.leave()
+        lab.enter()
+        assertTrue(lab.choosingFile)
+        assertEquals(TestStep.LIBRARY, lab.step)
+        lab.delete(wanted)
+        assertFalse(lab.beginExport(listOf(other)))
+        val output = java.io.ByteArrayOutputStream()
+        val target = android.net.Uri.parse("content://test.local/example")
+        shadowOf(app.contentResolver).registerOutputStream(target, output)
+        lab.finishExport(target)
+        awaitIO()
+        val lines = output.toString("UTF-8").trim().lines()
+        assertEquals(2, lines.size)
+        assertTrue("放入口袋" in lines.first())
+        assertTrue("complete" in lines.last())
+        output.reset()
+        lab.finishExport(target)
+        TestSession(app).finishExport(target)
+        assertTrue(lab.beginExport(listOf(other)))
+        lab.finishExport(null)
+        assertFalse(lab.busy)
+        assertFalse(lab.choosingFile)
+        assertEquals(0, output.size())
+        assertEquals(listOf(wanted, other), store.list())
     }
 }

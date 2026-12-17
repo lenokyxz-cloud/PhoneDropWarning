@@ -53,7 +53,7 @@ class ScreenTest {
         ui.onNodeWithText("雪岭").assertIsSelected()
         preview("settings")
         for (style in listOf("夕照", "星夜", "纯色", "雪岭")) {
-            ui.onNodeWithText(style).performClick().assertIsSelected()
+            ui.onNodeWithText(style).performScrollTo().performClick().assertIsSelected()
         }
         ui.onNodeWithText("监测").performClick()
         ui.onNodeWithText("提醒音效").performClick()
@@ -70,7 +70,7 @@ class ScreenTest {
         ui.onNodeWithText("口袋滑落").performClick()
         ui.onNodeWithText("30").assertIsSelected()
         ui.onNodeWithText("自定").performClick()
-        ui.onNodeWithText("+1").performClick()
+        ui.onNodeWithText("+1").performScrollTo().performClick()
         ui.onNodeWithText("松雪").performScrollTo().performClick()
         ui.onNodeWithText("口袋滑落  ·  31 cm  ·  松雪").assertIsDisplayed()
         ui.waitUntil(5000) { ui.onAllNodesWithText("开始录制").fetchSemanticsNodes().isNotEmpty() }
@@ -100,18 +100,254 @@ class ScreenTest {
         ui.onNodeWithText("测试校正").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 1").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("  记录 · 1").performClick()
-        ui.onNodeWithText("  测试记录  #$id").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("打开记录 $id").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("打开记录 $id").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("确实掉落").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("未分类", substring = true).assertExists()
+        ui.onNodeWithText("编辑标签").performClick()
+        ui.onNodeWithText("口袋滑落").performClick()
+        ui.onNodeWithText("松雪").performScrollTo().performClick()
+        ui.onNodeWithText("30").performScrollTo().performClick()
+        ui.onNodeWithText("保存标签").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("口袋滑落  ·  30 cm  ·  松雪").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(TrialPlan("口袋滑落", "松雪"), store.tags(id).plan)
+        org.junit.Assert.assertEquals(frames.size, store.read(id).size)
         ui.onNodeWithText("检出").assertDoesNotExist()
         ui.onNodeWithText("确实掉落").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("检出").fetchSemanticsNodes().size == 3 }
         ui.onAllNodesWithText("检出").assertCountEquals(3)
         preview("replay")
-        ui.onNodeWithText("局部 · 2 秒").performClick()
-        ui.onNodeWithText("没有掉落").performClick()
+        ui.onNodeWithText("查看触发依据").performScrollTo().performClick()
+        ui.onNodeWithText("首次触发依据").assertIsDisplayed()
+        ui.onNodeWithText("知道了").performClick()
+        ui.onNodeWithText("局部 · 2 秒").performScrollTo().performClick()
+        ui.onNodeWithText("已应用区间").performScrollTo()
+        preview("analysis")
+        ui.onNodeWithText("没有掉落").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("误报").fetchSemanticsNodes().size == 3 }
         ui.onAllNodesWithText("误报").assertCountEquals(3)
         ui.onNodeWithText("删除").performClick()
         ui.onNodeWithText("确认删除").performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("暂无测试记录").fetchSemanticsNodes().isNotEmpty() }
         org.junit.Assert.assertTrue(store.list().isEmpty())
+    }
+
+    @Test fun reboundExplanationShowsElapsedTimeFromFirstContact() {
+        val store = RecordStore(File(ui.activity.noBackupFilesDir, "trials"))
+        val frames = List(55) { i ->
+            val g = when (i) {
+                in 0..19 -> .05
+                20 -> 2.5
+                in 21..39 -> .35
+                else -> 1.0
+            }
+            MotionSample(false, i * 10_000_000L, 0f, 0f, (g * GRAVITY).toFloat())
+        }
+        val id = store.save(frames, TrialTags(TrialPlan(surface = "床铺"), Outcome.DROP))
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("  记录 · 1").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("打开记录 $id").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("打开记录 $id").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("查看触发依据").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("查看触发依据").performScrollTo().performClick()
+        ui.onAllNodesWithText("回弹后确认 · 首次承托后 250.0 ms 触发").assertCountEquals(3)
+    }
+
+    @Test fun outdoorModeNeedsExplicitConfirmation() {
+        val options = (ui.activity.application as DropApp).options
+        ui.onNodeWithText("设置").performClick()
+        ui.onNodeWithText("普通模式").assertIsSelected()
+        ui.onNodeWithText("户外模式").performClick()
+        ui.onNodeWithText("户外模式使用系统闹钟音量").assertIsDisplayed()
+        ui.onNodeWithText("将播放「山谷回声」", substring = true).assertIsDisplayed()
+        org.junit.Assert.assertFalse(options.outdoor)
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("普通模式").assertIsSelected()
+        ui.onNodeWithText("户外模式").performClick()
+        ui.onNodeWithText("确认音量并启用").performClick()
+        ui.onNodeWithText("户外模式").assertIsSelected()
+        ui.onNodeWithText("系统闹钟音量").assertIsDisplayed()
+        ui.onNodeWithText("3 秒").performClick()
+        preview("outdoor")
+        org.junit.Assert.assertTrue(Options(ui.activity).outdoor)
+        org.junit.Assert.assertEquals(3, Options(ui.activity).sound.rampSeconds)
+        ui.onNodeWithText("普通模式").performClick()
+        org.junit.Assert.assertFalse(Options(ui.activity).outdoor)
+    }
+
+    @Test fun singleExperimentWithNamedConfiguration() {
+        val lab = (ui.activity.application as DropApp).lab
+        fun setLabel(value: String) {
+            ui.onNode(hasSetTextAction()).assertIsDisplayed()
+            ui.onNode(hasSetTextAction()).performTextReplacement(value)
+            ui.onNode(hasSetTextAction()).assertTextContains(value)
+            ui.onNodeWithText("保存").assertIsEnabled().performClick()
+            ui.onNode(hasSetTextAction()).assertDoesNotExist()
+        }
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) { !lab.busy }
+        ui.onNodeWithText("更多动作").performClick()
+        ui.onNodeWithText("自定义动作").performClick()
+        setLabel("动作1")
+        ui.onNodeWithText("更多环境").performScrollTo().performClick()
+        ui.onNodeWithText("自定义环境").performClick()
+        setLabel("积雪土路")
+        ui.onNodeWithText("5 秒").performScrollTo().performClick()
+        ui.onNodeWithText("保存配置").performScrollTo().performClick()
+        setLabel("实验1")
+        ui.waitUntil(5000) { ui.onAllNodesWithText("配置已保存在本机").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(lab.plan, lab.plans["实验1"])
+        ui.onNodeWithText("  实验1").performClick()
+        ui.onNodeWithText("新建实验").performClick()
+        ui.onNodeWithText("直接掉落").assertIsSelected()
+        ui.onNodeWithText("  实验配置").performClick()
+        ui.onNodeWithText("使用并调整").performClick()
+        ui.onNodeWithText("动作1  ·  30 cm  ·  积雪土路").assertExists()
+        org.junit.Assert.assertEquals(5, lab.plan.seconds)
+        ui.onNodeWithText("  实验1").performClick()
+        ui.onNodeWithContentDescription("删除配置 实验1").performClick()
+        ui.onNodeWithText("删除配置").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("已删除配置，历史记录已保留").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertTrue(lab.plans.isEmpty())
+    }
+
+    @Test fun quickSaveAndReusePreset() {
+        val lab = (ui.activity.application as DropApp).lab
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) { !lab.busy }
+        ui.onNodeWithText("保存配置").performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("软垫实验")
+        ui.onNode(hasSetTextAction()).assertTextContains("软垫实验")
+        ui.onNodeWithText("保存").assertIsEnabled().performClick()
+        ui.onNode(hasSetTextAction()).assertDoesNotExist()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("配置已保存在本机").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("  软垫实验").performClick()
+        ui.onNodeWithText("使用并调整").performClick()
+        ui.onNodeWithText("直接掉落").assertIsSelected()
+    }
+
+    @Test fun clearingDamagedPlansRequiresConfirmationAndKeepsTaggedRecordings() {
+        val dir = File(ui.activity.noBackupFilesDir, "trials")
+        val store = RecordStore(dir)
+        val tags = TrialTags(TrialPlan("口袋滑落", "松雪"), Outcome.DROP)
+        val id = store.save(listOf(MotionSample(false, 100000L, 0f, 0f, 1f)), tags)
+        val old = dir.resolve(id.toString()).readBytes()
+        val damaged = dir.resolve("plans")
+        damaged.writeBytes(byteArrayOf(0x50, 0x44))
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("保存的配置无法读取", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("保存配置").assertIsNotEnabled()
+        ui.onNodeWithText("  实验配置").performClick()
+        ui.onNodeWithText("清除无法读取的配置").performClick()
+        ui.onNodeWithText("取消").performClick()
+        org.junit.Assert.assertTrue(damaged.exists())
+        ui.onNodeWithText("清除无法读取的配置").performClick()
+        ui.onNodeWithText("确认清除").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("已清除实验配置", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertFalse(damaged.exists())
+        org.junit.Assert.assertArrayEquals(old, dir.resolve(id.toString()).readBytes())
+        org.junit.Assert.assertEquals(tags, store.tags(id))
+        ui.onNodeWithText("新建实验").performClick()
+        ui.onNodeWithText("保存配置").assertIsEnabled()
+        store.putPlan("新方案", TrialPlan())
+        org.junit.Assert.assertEquals(TrialPlan(), store.plans()["新方案"])
+    }
+
+    @Test fun libraryFiltersThenDeletesOnlySelectedRecords() {
+        val store = RecordStore(File(ui.activity.noBackupFilesDir, "trials"))
+        val still = List(40) { MotionSample(false, it * 10_000_000L, 0f, 0f, GRAVITY.toFloat()) }
+        val drop = still.mapIndexed { i, sample ->
+            if (i in 3..21) MotionSample(false, sample.ns, 0f, 0f, .2f) else sample
+        }
+        val other = store.save(still, TrialTags(TrialPlan("主动轻放", "软垫", -1, false), Outcome.NO_DROP))
+        val missed = store.save(still, TrialTags(TrialPlan("口袋滑落", "松雪", 25), Outcome.DROP))
+        val falseAlarm = store.save(drop, TrialTags(TrialPlan("跑步", "无落地", -1, false), Outcome.NO_DROP))
+        ui.onNodeWithText("测试校正").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("  记录 · 3").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("  记录 · 3").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("仅误报").fetchSemanticsNodes().isNotEmpty() }
+        preview("records")
+        ui.onNodeWithText("仅误报").performClick()
+        ui.onNodeWithContentDescription("打开记录 $falseAlarm").assertExists()
+        ui.onNodeWithContentDescription("打开记录 $missed").assertDoesNotExist()
+        ui.onNodeWithText("仅漏报").performClick()
+        ui.onNodeWithContentDescription("打开记录 $falseAlarm").assertDoesNotExist()
+        ui.onNodeWithContentDescription("打开记录 $missed").assertExists()
+        ui.onNodeWithText("重置筛选").performClick()
+        ui.onNodeWithText("环境").performClick()
+        ui.onNode(hasText("松雪") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("筛出 1 / 3 条").assertIsDisplayed()
+        ui.onNodeWithText("导出").performClick()
+        ui.onNodeWithText("另存 1 条").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithText("全部删除").assertDoesNotExist()
+        ui.onNodeWithText("重置筛选").performClick()
+        ui.onNodeWithText("多选").performClick()
+        ui.onNodeWithText("导出").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("选择记录 $missed").performClick()
+        ui.onNodeWithContentDescription("选择记录 $falseAlarm").performClick()
+        ui.onNodeWithText("导出").performClick()
+        ui.onNodeWithText("另存 2 条").assertIsDisplayed()
+        ui.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("删除选中").performClick()
+        ui.onNodeWithText("确认删除").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("共 1 条").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(listOf(other), store.list())
+    }
+
+    @Test fun optInOnlyThenLabelAnAlarmAndReuseItsCustomAction() {
+        val lab = (ui.activity.application as DropApp).lab
+        val store = RecordStore(File(ui.activity.noBackupFilesDir, "trials"))
+        ui.onNodeWithContentDescription("记录报警").assertIsOff().performClick()
+        ui.onNodeWithText("取消").performClick()
+        ui.onNodeWithContentDescription("记录报警").assertIsOff().performClick()
+        ui.onNodeWithText("本次开启").performClick()
+        ui.onNodeWithContentDescription("记录报警").assertIsOn()
+        val samples = List(50) { index ->
+            MotionSample(false, index * 10_000_000L, 0f, 0f, if (index in 10..25) .05f else 9.8f)
+        }
+        fun waitFor(text: String) = ui.waitUntil(6000) {
+            ui.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        fun newAlarm(id: Int) {
+            ui.runOnIdle { lab.saveAlarm(samples, 310_000_000L, Sensitivity.BALANCED) }
+            waitFor("标注报警 #$id")
+            ui.onNodeWithText("标注报警 #$id", substring = true).performScrollTo().performClick()
+            waitFor("报警时的动作")
+            ui.onNodeWithText("没有掉落").performClick()
+        }
+        newAlarm(1)
+        ui.onNodeWithText("更多动作").performScrollTo().performClick()
+        ui.onNodeWithText("自定义动作").performScrollTo().performClick()
+        ui.onNode(hasSetTextAction()).performTextInput("拉上拉链")
+        ui.onNodeWithText("保存").performClick()
+        ui.onNodeWithText("保存标签").performClick()
+        waitFor("原触发点")
+        org.junit.Assert.assertEquals("拉上拉链", store.tags(1).plan!!.action)
+        org.junit.Assert.assertEquals(Outcome.NO_DROP, store.tags(1).outcome)
+        org.junit.Assert.assertEquals(AlarmInfo(310_000_000L, Sensitivity.BALANCED), store.tags(1).alarm)
+        ui.onNodeWithText("监测").performClick()
+        newAlarm(2)
+        waitFor("拉上拉链")
+        preview("tag-alarm")
+        ui.onNodeWithText("拉上拉链").performScrollTo().performClick()
+        ui.onNodeWithText("保存标签").performClick()
+        waitFor("原触发点")
+        org.junit.Assert.assertEquals(store.tags(1), store.tags(2))
+        org.junit.Assert.assertEquals(samples.size, store.read(2).size)
+        org.junit.Assert.assertTrue(lab.unlabelled.isEmpty())
+        preview("alarm-review")
+        ui.onNodeWithContentDescription("返回").performClick()
+        waitFor("仅误报")
+        ui.onNodeWithText("仅误报").performClick()
+        ui.onAllNodesWithText("实测误报 · 回放 3 档触发").assertCountEquals(2)
+        for (id in listOf(1, 2)) ui.onNodeWithContentDescription("打开记录 $id").assertExists()
+        ui.onNodeWithText("重置筛选").performClick()
+        ui.onNodeWithText("全部删除").performClick()
+        ui.onNodeWithText("确认删除").performClick()
+        waitFor("暂无测试记录")
+        ui.onNodeWithText("准备一次测试").performClick()
+        ui.onNodeWithText("拉上拉链").assertDoesNotExist()
     }
 }

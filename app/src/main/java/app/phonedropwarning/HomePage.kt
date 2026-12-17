@@ -23,10 +23,14 @@ import java.util.Locale
 fun HomePage(
     state: MonitorStatus, options: Options, notifications: Boolean,
     toggle: () -> Unit, tonePicker: () -> Unit,
+    lab: TestSession, recordNext: Boolean, setRecording: (Boolean) -> Unit, editAlarm: (Int) -> Unit,
 ) {
     val running = state.running
+    val recording = if (running) state.recordAlarms else recordNext
+    val pending = lab.unlabelled.firstOrNull()
+    var explain by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val heroHeight = (maxHeight - 290.dp).coerceIn(302.dp, 570.dp)
+        val heroHeight = (maxHeight - (if (pending == null) 362.dp else 413.dp)).coerceIn(255.dp, 570.dp)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Box(Modifier.fillMaxWidth().height(heroHeight)) {
                 Landscape(options.style, plainColor = options.plainColor)
@@ -72,7 +76,25 @@ fun HomePage(
                 state.message?.let { Hint(it, colors.error) }
                 if (state.ready && !state.hasGyro) Hint("陀螺仪不可用，仅用加速度计监测", colors.error)
                 if (running && !notifications) Hint("通知已关闭，锁屏时可能看不到停响按钮。", colors.error)
+                if (lab.alarmFailure) Hint("上一次报警未能保存，请检查本机剩余空间。", colors.error)
+                if (pending != null) {
+                    OutlinedButton({ editAlarm(pending) }, Modifier.fillMaxWidth(), enabled = !lab.busy) {
+                        Mark(Symbol.TEST, size = 18)
+                        Text("  标注报警 #$pending  ·  ${lab.unlabelled.size} 条待标注")
+                    }
+                }
                 Panel {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Mark(Symbol.BELL, colors.primary, 18)
+                        Spacer(Modifier.width(8.dp))
+                        Text("记录报警", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Hint(if (recording) "仅本次监测" else "关闭")
+                        Spacer(Modifier.width(10.dp))
+                        Switch(recording, {
+                            if (it) explain = true else setRecording(false)
+                        }, Modifier.semantics { contentDescription = "记录报警" }, enabled = !running)
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
                     val level = options.level.ordinal
                     Heading("灵敏度", Symbol.LEVEL, if (running) "结束监测后可调整"
                         else listOf("减少误报", "适合日常", "优先短距离")[level])
@@ -83,10 +105,17 @@ fun HomePage(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Mark(Symbol.SHIELD, colors.secondary, 15)
                     Spacer(Modifier.width(5.dp))
-                    Hint("本机判断 · 日常监测不留记录")
+                    Hint(if (recording) "只存报警前 2 秒、后 1 秒内的波形" else "本机判断 · 本次监测不保存波形")
                 }
             }
         }
+    }
+    if (explain && !running) {
+        AlertDialog(onDismissRequest = { explain = false },
+            title = { Text("仅本次监测记录报警？") },
+            text = { Text("监测时只在内存保留最近 2 秒。每次报警会把触发前最多 2 秒、后最多 1 秒的加速度和角速度、相对触发时间及灵敏度保存到本机。提前停响会缩短片段。\n\n停响后可补标签，也可稍后在「测试校正 → 记录」中查看、导出或删除。下次监测默认关闭。") },
+            confirmButton = { TextButton({ explain = false; setRecording(true) }) { Text("本次开启") } },
+            dismissButton = { TextButton({ explain = false }) { Text("取消") } })
     }
 }
 
@@ -104,22 +133,26 @@ private fun RunningTimer(start: Long, tint: Color) {
 }
 
 @Composable
-private fun ToneRow(options: Options, running: Boolean, pick: () -> Unit) {
+internal fun ToneRow(options: Options, running: Boolean, pick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(!running, onClick = pick)
         .heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
         Mark(Symbol.AUDIO, colors.primary, 18)
         Spacer(Modifier.width(8.dp))
         Text("提醒音效", Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        Text(toneNames[options.tone.ordinal], color = colors.secondary, fontSize = 14.sp)
+        Text((if (options.outdoor) "户外 · " else "") + toneNames[options.tone.ordinal],
+            color = colors.secondary, fontSize = 14.sp)
         if (!running) Mark(Symbol.NEXT, colors.secondary, 18)
     }
 }
 
 @Composable
-fun SettingsPage(options: Options, running: Boolean, tonePicker: () -> Unit) {
+fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, tonePicker: () -> Unit) {
+    var reset by remember { mutableStateOf(false) }
+    DisposableEffect(preview) { onDispose { preview.stop() } }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageHeader("设置", Symbol.SETTINGS)
+        AudioSettings(options, running, preview, tonePicker)
         Panel {
             Heading("首页背景", Symbol.PEAK)
             Box(Modifier.fillMaxWidth().height(156.dp).clip(RoundedCornerShape(15.dp))) {
@@ -138,19 +171,23 @@ fun SettingsPage(options: Options, running: Boolean, tonePicker: () -> Unit) {
             }
         }
         Panel {
-            ToneRow(options, running, tonePicker)
-            Hint(if (running) "结束监测后可切换和试听音效。"
-                else "使用媒体音量。出发前请试听，确认戴耳机时也能听见。")
-        }
-        Panel {
             Heading("隐私与使用", Symbol.SHIELD)
             Hint("只使用加速度计和陀螺仪。不读取手机型号、位置或个人文件，不联网。日常监测不保存动作。")
-            Hint("只有主动录制的测试片段会留在本机。可在「测试校正」中逐条或全部删除。")
+            Hint("记录报警每次需主动开启。报警片段和测试记录存于本机，只有主动导出才生成额外副本。可在「测试校正」中管理。")
             Hint("锁屏和系统省电可能延迟提醒。应用在前台响铃时，可按任一音量键停响。")
         }
-        Hint("本次选择只在当前进程内有效。进程结束后恢复默认设置。")
+        TextButton(onClick = { reset = true }, enabled = !running) { Text("恢复默认设置") }
         Spacer(Modifier.height(8.dp))
     }
+    if (reset) AlertDialog(onDismissRequest = { reset = false },
+        title = { Text("恢复默认设置？") },
+        text = { Text("将恢复雪岭、均衡档和普通模式等默认设置。实验配置和测试记录会保留。") },
+        confirmButton = { TextButton({
+            preview.stop()
+            options.reset()
+            reset = false
+        }) { Text("恢复默认") } },
+        dismissButton = { TextButton({ reset = false }) { Text("取消") } })
 }
 
 @Composable
@@ -160,7 +197,7 @@ fun ToneDialog(options: Options, preview: AlertSound, close: () -> Unit) {
     AlertDialog(onDismissRequest = close, title = { Text("提醒音效") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Hint("请先调低媒体音量，再试听。")
+                Hint("试听使用系统" + (if (options.outdoor) "闹钟" else "媒体") + "音量。请先调低音量。")
                 Tone.entries.forEach { tone ->
                     val active = options.tone == tone
                     Row(Modifier.fillMaxWidth().clickable {
@@ -170,7 +207,7 @@ fun ToneDialog(options: Options, preview: AlertSound, close: () -> Unit) {
                         RadioButton(selected = active, onClick = null)
                         Spacer(Modifier.width(10.dp))
                         Text(toneNames[tone.ordinal], Modifier.weight(1f))
-                        TextButton(onClick = { error = !preview.play(tone, loop = false) }) {
+                        TextButton(onClick = { error = !preview.play(tone, loop = false, profile = options.sound) }) {
                             Mark(Symbol.PLAY, size = 16)
                             Text("试听")
                         }

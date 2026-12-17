@@ -4,6 +4,7 @@ import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -141,5 +142,157 @@ class RecordStoreTest {
         val unrelatedFolder = File(occupiedDir, "1").apply { mkdir() }
         assertThrows(IOException::class.java) { RecordStore(occupiedDir).save(listOf(sample(0))) }
         assertTrue(unrelatedFolder.isDirectory)
+    }
+
+    private fun assertFrames(expected: List<MotionSample>, actual: List<MotionSample>) {
+        assertEquals(expected.size, actual.size)
+        expected.forEachIndexed { index, a ->
+            val b = actual[index]
+            assertEquals(a.gyro, b.gyro)
+            assertEquals(a.ns, b.ns)
+            assertEquals(a.x.toRawBits(), b.x.toRawBits())
+            assertEquals(a.y.toRawBits(), b.y.toRawBits())
+            assertEquals(a.z.toRawBits(), b.z.toRawBits())
+        }
+    }
+
+    @Test fun legacyFilesStayUntouchedUntilTheUserAddsTags() {
+        val frames = listOf(sample(3, true), sample(0), sample(72), sample(51, true))
+        val id = store.save(frames)
+        val file = File(dir, id.toString())
+        val original = file.readBytes()
+        assertEquals(TrialTags(), store.tags(id))
+        assertFrames(frames, store.read(id))
+        assertArrayEquals(original, file.readBytes())
+
+        val tags = TrialTags(TrialPlan(height = 0, seconds = 5), Outcome.DROP, 3L, 51L)
+        store.updateTags(id, tags)
+        val reopened = RecordStore(dir)
+        assertEquals(tags, reopened.tags(id))
+        assertFrames(frames, reopened.read(id))
+        assertEquals(listOf(id.toString()), dir.list()!!.toList())
+        reopened.delete(id)
+        assertTrue(dir.list()!!.isEmpty())
+    }
+
+    @Test fun taggedRecordsKeepAllSamplesEvenWhenTheSelectedIntervalChanges() {
+        val frames = listOf(
+            MotionSample(true, 0, 0f, -0f, -1.25f),
+            sample(2_000_000),
+            sample(9_654_321),
+            sample(8_000_000, true),
+            sample(15_000_000_000L),
+        )
+        val plan = TrialPlan("正常起身", "滑雪服内袋", -1, false, 15)
+        val id = store.save(frames, TrialTags(plan))
+        assertEquals(TrialTags(plan), RecordStore(dir).tags(id))
+        for (outcome in Outcome.entries) {
+            val edited = TrialTags(plan, outcome, 2_000_000, 9_654_321)
+            store.updateTags(id, edited)
+            assertEquals(edited, RecordStore(dir).tags(id))
+            assertFrames(frames, RecordStore(dir).read(id))
+        }
+        store.updateTags(id, TrialTags())
+        assertEquals(TrialTags(), store.tags(id))
+        assertFrames(frames, store.read(id))
+        assertEquals(listOf(id.toString()), dir.list()!!.toList())
+    }
+
+    @Test fun namedPlansAreIndependentOfTestSnapshotsAndNeverBecomeFilenames() {
+        val name = "../雪地测试"
+        val first = TrialPlan("从手套滑落", "积雪", 10, true, 5)
+        val second = TrialPlan("从外套内袋滑落", "棉被", 200, true, 10)
+        assertTrue(store.plans().isEmpty())
+        store.putPlan(name, first)
+        val id = store.save(listOf(sample(5)), TrialTags(first))
+        store.putPlan("备用", first)
+        store.putPlan(name, second)
+        assertEquals(mapOf(name to second, "备用" to first), RecordStore(dir).plans())
+        assertEquals(TrialTags(first), store.tags(id))
+        store.deletePlan("备用")
+        assertEquals(listOf(id), store.list())
+        store.deleteAll()
+        assertTrue(store.list().isEmpty())
+        assertEquals(mapOf(name to second), RecordStore(dir).plans())
+        assertEquals(listOf("plans"), dir.list()!!.toList())
+        assertFalse(File(temporary.root, "雪地测试").exists())
+        store.deletePlan(name)
+        assertTrue(store.plans().isEmpty())
+        assertTrue(dir.list()!!.isEmpty())
+    }
+
+    @Test fun invalidPlansAndRangesCannotReplaceValidRecordsOrConfigurations() {
+        val name = "山".repeat(24)
+        val valid = TrialPlan("𠮷".repeat(12), name, 0, false, 10)
+        store.putPlan(name, valid)
+        val frames = listOf(sample(11))
+        val id = store.save(frames, TrialTags(valid))
+        val before = File(dir, id.toString()).readBytes()
+        val invalidPlans = mutableListOf(
+            valid.copy(height = -2), valid.copy(height = 9), valid.copy(height = 201),
+            valid.copy(seconds = 0), valid.copy(seconds = 6), valid.copy(seconds = 16),
+        )
+        for (bad in listOf("", "　 ", "a\nb", "a\rb", "a\u2028b", name + "!", "𠮷".repeat(13))) {
+            assertThrows(IOException::class.java) { store.putPlan(bad, valid) }
+            invalidPlans += valid.copy(action = bad)
+            invalidPlans += valid.copy(surface = bad)
+        }
+        invalidPlans.forEach { plan ->
+            assertThrows(IOException::class.java) { store.putPlan(name, plan) }
+            assertThrows(IOException::class.java) { store.updateTags(id, TrialTags(plan)) }
+        }
+        for (bad in listOf(TrialTags(fromNs = -1), TrialTags(fromNs = 5, toNs = 4),
+            TrialTags(toNs = 15_000_000_001L), TrialTags(fromNs = Long.MAX_VALUE))) {
+            assertThrows(IOException::class.java) { store.save(frames, bad) }
+            assertThrows(IOException::class.java) { store.updateTags(id, bad) }
+        }
+        assertArrayEquals(before, File(dir, id.toString()).readBytes())
+        assertFalse(File(dir, ".recording.tmp").exists())
+        assertEquals(TrialTags(valid), store.tags(id))
+        assertEquals(mapOf(name to valid), store.plans())
+        assertEquals(listOf(id), store.list())
+    }
+
+    @Test fun checksumRejectsChangedFramesAndTagsButDeletionStillWorks() {
+        val frames = listOf(sample(0), sample(114, true), sample(145))
+        val tags = TrialTags(TrialPlan(), Outcome.DROP)
+        val edits = listOf<RandomAccessFile.() -> Unit>(
+            { setLength(length() - 21) }, // Whole frame missing.
+            { setLength(length() + 1) }, // Trailing data.
+            {
+                seek(length() - 5)
+                writeByte(1) // Change the finite z value without breaking the frame shape.
+            },
+            {
+                seek(length() - 4 - frames.size * 21 - 4 - 16 - 1)
+                writeByte(Outcome.NO_DROP.ordinal)
+            },
+        )
+        for (edit in edits) {
+            val id = store.save(frames, tags)
+            RandomAccessFile(File(dir, id.toString()), "rw").use { it.edit() }
+            assertThrows(IOException::class.java) { store.read(id) }
+            assertThrows(IOException::class.java) { store.tags(id) }
+            assertThrows(IOException::class.java) { store.updateTags(id, TrialTags()) }
+            assertEquals(listOf(id), store.list())
+            store.delete(id)
+        }
+        assertTrue(dir.list()!!.isEmpty())
+    }
+
+    @Test fun failedAtomicUpdateDoesNotDiscardDataAndStartupRemovesAbandonedWrites() {
+        val tags = TrialTags(TrialPlan(), Outcome.INVALID)
+        val id = store.save(listOf(sample(1)), tags)
+        store.putPlan("方案", TrialPlan())
+        val pending = File(dir, ".recording.tmp")
+        assertTrue(pending.mkdir()) // Simulate an unavailable temporary output path.
+        assertThrows(IOException::class.java) { store.updateTags(id, TrialTags()) }
+        assertThrows(IOException::class.java) { store.putPlan("方案", TrialPlan(height = 50)) }
+        assertTrue(pending.delete())
+        pending.writeText("unfinished")
+        val restarted = RecordStore(dir)
+        assertEquals(tags, restarted.tags(id))
+        assertFalse(pending.exists())
+        assertEquals(mapOf("方案" to TrialPlan()), restarted.plans())
     }
 }
