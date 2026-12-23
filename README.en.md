@@ -4,9 +4,9 @@
 
 A phone can slip out of a jacket pocket and disappear into soft snow without a sound. PhoneDropWarning is an Android app that plays a sound you choose when it detects a likely drop, so you can turn back and follow the sound.
 
-**The v0.3.3 development build is a debug APK with a Simplified Chinese interface.** Physical device testing is still pending. Screen-off alerts may be late or missed. Detection and audibility in snow remain unverified.
+**The v0.3.5 development build is a debug APK with a Simplified Chinese interface.** Physical device testing is still pending. Screen-off alerts may be late or missed. Detection and audibility in snow remain unverified.
 
-This update changes only the action labels. Detection, sounds, capture and replay version tracking, and the export format are unchanged.
+This build adds background volume-button controls and a way to test them. Detection, sounds, recording and export formats are unchanged.
 
 The [local development guide](LOCAL-DEVELOPMENT.md) is in Chinese.
 
@@ -15,10 +15,22 @@ The [local development guide](LOCAL-DEVELOPMENT.md) is in Chinese.
 1. **Before heading out**, choose a sensitivity and preview a built-in sound, especially if you have headphones connected. You can also choose one of three backgrounds (雪岭, 夕照, 星夜) or a custom solid color. The app remembers your preferences on this phone.
 2. **Start monitoring manually.** The app waits for an accelerometer reading before showing that monitoring is active. It can run without a gyroscope. Without an accelerometer, monitoring cannot start.
 3. **Follow the sound.** A likely drop triggers one repeating alert, even if the phone rolls several times. It has no automatic timeout. Audio interruptions may leave it silent.
-4. **Silence the alert** in the app or from its notification. Volume buttons can also stop the sound when the alert screen has input focus. Monitoring resumes once the phone settles.
+4. **Silence the alert** with either volume button, a notification or the on-screen button. Monitoring continues and detection resumes once the phone settles.
 5. **End monitoring** to stop playback, release the sensors, and clear the detection window. Monitoring stays off after a restart.
 
 The app is intended to detect the phone dropping. It cannot tell whether its owner has fallen or been injured.
+
+## Silencing an alert from the lock screen
+
+**Try it without dropping your phone.** End monitoring, then open **设置 → 锁屏停响 → 测试后台停响**. After confirming, you have about five seconds to go to the home screen or lock your phone. When the sound starts, press either volume button once. The test skips the full-screen alert, uses no sensors and saves no record. It stops after at most 15 seconds of playback. Real alerts have no timeout.
+
+**Return to the app to check the result.** The dialog confirms whether Android routed a volume command to the alert. It also distinguishes the on-screen or notification controls, a timeout and playback failure. The result stays in memory only.
+
+**If the buttons do not work**, tap either the alert or the ongoing monitoring notification, or tap **停止响铃**. Both notifications request silence directly without opening the app. Android may hide notifications or require unlocking.
+
+For a real alert, the app asks Android to wake the screen and show a dedicated alert page without unlocking the phone or displaying labels. Check notification access in **设置 → 锁屏停响**. Android 14 and later also show full-screen access there.
+
+The focused alert page handles volume buttons directly. In the background, Android must route the volume command to this alert. Full-screen access is optional. Other players, Bluetooth devices and system settings can affect routing. Android may show a volume control for the session, and adjusting volume on an accessory can also silence the alert. The app leaves the power button to Android and keeps no key history.
 
 ## Sound settings
 
@@ -55,7 +67,7 @@ Start each test manually. A three-second countdown precedes a 5-, 10-, or 15-sec
 
 Both kinds of records contain three-axis readings and relative sample times. Manual tests also include the selected test conditions. The app keeps originals in private storage, excludes them from backup, and creates a copy only when you confirm an export. It requires no account, microphone, or network access.
 
-New records keep the app version used to capture them. Replay uses the installed version, currently `0.3.3` (version code `6`). Older recordings without a capture version stay marked unknown, even after label or interval edits.
+New records keep the app version used to capture them. Replay uses the installed version, currently `0.3.5` (version code `8`). Older recordings without a capture version stay marked unknown, even after label or interval edits.
 
 ## Comparing the three settings
 
@@ -81,7 +93,7 @@ The [export format](docs/EXPORT.md) is a single unencrypted UTF-8 `.jsonl` file 
 
 Preset actions and surfaces retain their names. Custom labels, including saved actions, always become temporary category numbers specific to that file. Local record numbers, plan names, current preferences, absolute timestamps, device details, and personal identifiers are omitted. Waveforms may still reveal movement patterns. A file provider may sync the copy. Manage it separately, including any partial file left after an interruption. Deleting the original in the app leaves the copy intact.
 
-**Android screenshots** can include the app and its label editor. The app itself takes no screenshots and requests no extra permissions. Check for personal text, waveforms and notifications before sharing.
+**Android screenshots** can include the app and its label editor. The app itself takes no screenshots. Check for personal text, waveforms and notifications before sharing.
 
 ## Why soft snow is difficult
 

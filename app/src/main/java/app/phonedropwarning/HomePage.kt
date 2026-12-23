@@ -1,5 +1,6 @@
 package app.phonedropwarning
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -11,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -21,7 +23,7 @@ import java.util.Locale
 
 @Composable
 fun HomePage(
-    state: MonitorStatus, options: Options, notifications: Boolean,
+    state: MonitorStatus, options: Options, access: AlarmAccess,
     toggle: () -> Unit, tonePicker: () -> Unit,
     lab: TestSession, recordNext: Boolean, setRecording: (Boolean) -> Unit, editAlarm: (Int) -> Unit,
 ) {
@@ -75,7 +77,7 @@ fun HomePage(
                     foreground = if (running) colors.primary else colors.onPrimary, onClick = toggle)
                 state.message?.let { Hint(it, colors.error) }
                 if (state.ready && !state.hasGyro) Hint("陀螺仪不可用，仅用加速度计监测", colors.error)
-                if (running && !notifications) Hint("通知已关闭，锁屏时可能看不到停响按钮。", colors.error)
+                if (running) access.warning?.let { Hint("$it。请查看「设置 → 锁屏停响」。", colors.error) }
                 if (lab.alarmFailure) Hint("上一次报警未能保存，请检查本机剩余空间。", colors.error)
                 if (pending != null) {
                     OutlinedButton({ editAlarm(pending) }, Modifier.fillMaxWidth(), enabled = !lab.busy) {
@@ -146,13 +148,18 @@ internal fun ToneRow(options: Options, running: Boolean, pick: () -> Unit) {
 }
 
 @Composable
-fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, tonePicker: () -> Unit) {
+fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, access: AlarmAccess, tonePicker: () -> Unit) {
     var reset by remember { mutableStateOf(false) }
     DisposableEffect(preview) { onDispose { preview.stop() } }
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PageHeader("设置", Symbol.SETTINGS)
         AudioSettings(options, running, preview, tonePicker)
+        val context = LocalContext.current
+        LockScreenControls(access, running, options) {
+            preview.stop()
+            MonitorService.testKeys(context, options.tone, options.sound)
+        }
         Panel {
             Heading("首页背景", Symbol.PEAK)
             Box(Modifier.fillMaxWidth().height(156.dp).clip(RoundedCornerShape(15.dp))) {
@@ -175,7 +182,7 @@ fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, tonePi
             Hint("只使用加速度计和陀螺仪。不读取手机型号、位置或个人文件，不联网。日常监测不保存动作。")
             Hint("记录报警每次需主动开启。报警片段和测试记录包含录制时的应用版本，可在「测试校正」中管理。")
             Hint("可使用系统截图。截图可能含自填标签和波形，分享前请检查。删除记录不会清除截图和导出副本。")
-            Hint("锁屏和系统省电可能延迟提醒。应用在前台响铃时，可按任一音量键停响。")
+            Hint("锁屏和系统省电可能延迟提醒。请在出发前测试锁屏响铃和停响。")
         }
         TextButton(onClick = { reset = true }, enabled = !running) { Text("恢复默认设置") }
         Spacer(Modifier.height(8.dp))
@@ -189,6 +196,63 @@ fun SettingsPage(options: Options, running: Boolean, preview: AlertSound, tonePi
             reset = false
         }) { Text("恢复默认") } },
         dismissButton = { TextButton({ reset = false }) { Text("取消") } })
+}
+
+@Composable
+private fun LockScreenControls(access: AlarmAccess, running: Boolean, options: Options, test: () -> Unit) {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
+    Panel {
+        Heading("锁屏停响", Symbol.BELL, if (access.notifications) "通知已开启" else "通知已关闭")
+        Hint("响铃时短按音量加或减。若只改变音量，请点任一掉落通知停响。耳机上的音量键也可能停响。")
+        Button({ confirm = true }, Modifier.fillMaxWidth(), enabled = !running) {
+            Mark(Symbol.AUDIO, size = 18)
+            Spacer(Modifier.width(8.dp))
+            Text("测试后台停响")
+        }
+        if (running) Hint("请先结束监测再测试。")
+        access.warning?.let { Hint(it, colors.error) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton({ AlarmNotifications.openSettings(context, false) }, Modifier.weight(1f)) {
+                Text("通知设置")
+            }
+            if (Build.VERSION.SDK_INT >= 34) {
+                OutlinedButton({ AlarmNotifications.openSettings(context, true) }, Modifier.weight(1f)) {
+                    Text(if (access.fullScreen) "全屏通知已允许" else "允许全屏通知")
+                }
+            }
+        }
+    }
+    if (confirm && !running) {
+        val stream = if (options.outdoor) "闹钟" else "媒体"
+        AlertDialog(onDismissRequest = { confirm = false },
+            title = { Text("测试后台停响") },
+            text = { Text("请先调低系统${stream}音量，摘下耳机。\n\n开始后请在 5 秒内锁屏或回到桌面。听到「${toneNames[options.tone.ordinal]}」后，短按任一音量键，再回来看结果。\n\n测试不弹出锁屏页，不采集动作。测试音最多响 15 秒。") },
+            confirmButton = { TextButton({ confirm = false; test() }) { Text("开始测试") } },
+            dismissButton = { TextButton({ confirm = false }) { Text("取消") } })
+    }
+}
+
+@Composable
+fun KeyTestCountdown(startedAtMs: Long, cancel: () -> Unit) {
+    var seconds by remember(startedAtMs) { mutableIntStateOf(5) }
+    LaunchedEffect(startedAtMs) {
+        while (seconds > 0) {
+            seconds = (5 - (SystemClock.elapsedRealtime() - startedAtMs) / 1000).coerceIn(0, 5).toInt()
+            delay(100)
+        }
+    }
+    Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
+        Column(Modifier.safeDrawingPadding().padding(24.dp).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) {
+            Mark(Symbol.BELL, colors.primary, 38)
+            Text("现在请锁屏或回到桌面", fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(if (seconds > 0) "$seconds 秒后响铃" else "正在准备测试音", color = colors.primary, fontSize = 20.sp)
+            Hint("听到测试音后，短按音量加或减。")
+            OutlinedButton(cancel, Modifier.fillMaxWidth()) { Text("取消测试") }
+        }
+    }
 }
 
 @Composable
@@ -221,7 +285,7 @@ fun ToneDialog(options: Options, preview: AlertSound, close: () -> Unit) {
 }
 
 @Composable
-fun AlarmPage(tone: Tone, error: String?, silence: () -> Unit) {
+fun AlarmPage(tone: Tone, error: String?, testingKeys: Boolean = false, silence: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color(0xfffff1e7)).safeDrawingPadding()
         .padding(horizontal = 24.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -236,11 +300,13 @@ fun AlarmPage(tone: Tone, error: String?, silence: () -> Unit) {
                     Mark(Symbol.BELL, Color.White, 52)
                 }
             }
-            Text("手机可能掉落", color = Color(0xff77280f), fontSize = 31.sp, fontWeight = FontWeight.Bold)
+            Text(if (testingKeys) "后台停响测试" else "手机可能掉落",
+                color = Color(0xff77280f), fontSize = 31.sp, fontWeight = FontWeight.Bold)
             Text(error ?: (toneNames[tone.ordinal] + " · 正在响铃"), color = Burnt)
         }
         Action(if (error == null) "停止响铃" else "确认提醒", Symbol.CHECK, background = Burnt, foreground = Color.White,
             large = true, onClick = silence)
-        Text("也可按音量键确认\n手机稳定后继续监测", color = Burnt, textAlign = TextAlign.Center)
+        Text(if (testingKeys) "请锁屏或回到桌面，再短按音量键\n测试音最多响 15 秒"
+            else "也可按音量键确认\n手机稳定后继续监测", color = Burnt, textAlign = TextAlign.Center)
     }
 }

@@ -2,12 +2,9 @@ package app.phonedropwarning
 
 import android.Manifest
 import android.app.Application
-import android.app.NotificationManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.view.KeyEvent
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -32,16 +29,20 @@ import androidx.lifecycle.LifecycleEventObserver
 class DropApp : Application() {
     val lab by lazy { TestSession(this) }
     val options by lazy { Options(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        AlarmNotifications.prepare(this)
+    }
 }
 
 val toneNames = listOf("山谷回声", "双音信号", "高山哨声")
 val levelNames = listOf("保守", "均衡", "灵敏")
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AlarmKeyActivity() {
     private val preview by lazy { AlertSound(this) }
     private val app get() = application as DropApp
-    private var notifications by mutableStateOf(true)
-    private var swallowedKey = 0
+    private var access by mutableStateOf(AlarmAccess())
     private var pendingStart = false
     private val createExport = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = if (result.resultCode == RESULT_OK) result.data?.data else null
@@ -69,9 +70,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshNotifications() {
-        val manager = getSystemService(NotificationManager::class.java)
-        notifications = manager?.areNotificationsEnabled() == true &&
-            manager.getNotificationChannel("monitor")?.importance != NotificationManager.IMPORTANCE_NONE
+        access = AlarmAccess.read(this)
     }
 
     override fun onResume() {
@@ -82,28 +81,6 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         preview.stop()
         super.onStop()
-    }
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-            if (event.repeatCount == 0) {
-                swallowedKey = 0
-                if (hasWindowFocus() && MonitorService.status.value.ringing) {
-                    swallowedKey = keyCode
-                    MonitorService.silence(this)
-                }
-            }
-            if (keyCode == swallowedKey) return true
-        }
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (swallowedKey != 0 && keyCode == swallowedKey) {
-            swallowedKey = 0
-            return true
-        }
-        return super.onKeyUp(keyCode, event)
     }
 
     @Composable
@@ -136,7 +113,7 @@ class MainActivity : ComponentActivity() {
         val toggle: () -> Unit = {
             when {
                 state.running -> MonitorService.stop(this)
-                Build.VERSION.SDK_INT >= 33 && !notifications -> {
+                Build.VERSION.SDK_INT >= 33 && !access.notifications -> {
                     pendingStart = true
                     request.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
@@ -165,8 +142,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        BackHandler(enabled = !state.ringing && tab != 0) {
+        BackHandler(enabled = !state.ringing && (state.testingKeys || tab != 0)) {
             when {
+                state.testingKeys -> MonitorService.stop(this)
                 inLab && lab.capturing -> lab.cancel()
                 inLab && lab.step != TestStep.PLAN -> lab.back()
                 else -> tab = 0
@@ -174,21 +152,32 @@ class MainActivity : ComponentActivity() {
         }
         MaterialTheme(colorScheme = if (dark) NightScheme else SnowScheme) {
             if (state.ringing) {
-                AlarmPage(options.tone, state.message) { MonitorService.silence(this) }
+                val alarm = state.alarmId
+                AlarmPage(options.tone, state.message, state.testingKeys) { MonitorService.silence(this, alarm) }
                 return@MaterialTheme
+            }
+            if (state.testingKeys) {
+                KeyTestCountdown(state.startedAtMs) { MonitorService.stop(this) }
+                return@MaterialTheme
+            }
+            state.keyTestResult?.let { result ->
+                AlertDialog(onDismissRequest = MonitorService::dismissTestResult,
+                    title = { Text("后台停响测试") },
+                    text = { Text(result) },
+                    confirmButton = { TextButton(MonitorService::dismissTestResult) { Text("知道了") } })
             }
             Surface(Modifier.fillMaxSize(), color = colors.background, contentColor = colors.onBackground) {
                 Column(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     .navigationBarsPadding().imePadding()) {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         when (tab) {
-                            0 -> HomePage(state, options, notifications, toggle, { tonePicker = true },
+                            0 -> HomePage(state, options, access, toggle, { tonePicker = true },
                                 lab, recordNext, { recordNext = it }) { id ->
                                 lab.requestAlarmEdit(id)
                                 tab = 1
                             }
                             1 -> TestPage(lab, state.running, ::exportRecords) { tab = 0 }
-                            2 -> SettingsPage(options, state.running, preview) { tonePicker = true }
+                            2 -> SettingsPage(options, state.running, preview, access) { tonePicker = true }
                         }
                     }
                     if (!inLab || !lab.capturing) Navigation(tab) { tab = it }

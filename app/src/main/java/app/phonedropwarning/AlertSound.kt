@@ -26,11 +26,12 @@ data class AlertProfile(val outdoor: Boolean = false, val strength: Int = 100, v
 class AlertSound(context: Context) {
     private val audio = context.applicationContext.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
+    private val keys = AlarmVolumeKeys(context.applicationContext, handler)
     private var track: AudioTrack? = null
     private var focus: AudioFocusRequest? = null
     internal var onInterrupted: (() -> Unit)? = null
 
-    fun play(tone: Tone, loop: Boolean, profile: AlertProfile): Boolean {
+    fun play(tone: Tone, loop: Boolean, profile: AlertProfile, onVolume: (() -> Unit)? = null): Boolean {
         stop()
         val manager = audio ?: return false
         try {
@@ -60,12 +61,13 @@ class AlertSound(context: Context) {
                 .setAudioAttributes(attributes)
                 .setOnAudioFocusChangeListener({ change ->
                     // A queued callback for an old preview must never affect a new alarm.
-                    if (track === output) handleFocus(output, change, loop, profile.gain)
+                    if (track === output) handleFocus(output, change, loop, profile.gain, onVolume)
                 }, handler)
                 .build()
             focus = request
             check(manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
             output.play()
+            if (loop && onVolume != null) keys.start(onVolume)
             if (!loop) handler.postDelayed({ if (track === output) stop() }, DURATION_MS + 100L)
             return true
         } catch (_: RuntimeException) {
@@ -74,15 +76,19 @@ class AlertSound(context: Context) {
         }
     }
 
-    private fun handleFocus(output: AudioTrack, change: Int, loop: Boolean, gain: Float) {
+    private fun handleFocus(output: AudioTrack, change: Int, loop: Boolean, gain: Float, onVolume: (() -> Unit)?) {
         try {
             when (change) {
                 AudioManager.AUDIOFOCUS_GAIN -> {
                     output.setVolume(gain)
                     if (output.playState == AudioTrack.PLAYSTATE_PAUSED) output.play()
+                    if (loop && onVolume != null) keys.start(onVolume)
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> output.setVolume(gain * 0.25f)
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (loop) output.pause() else stop()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (loop) {
+                    keys.stop()
+                    output.pause()
+                } else stop()
                 AudioManager.AUDIOFOCUS_LOSS -> interrupt()
             }
         } catch (_: IllegalStateException) {
@@ -96,6 +102,7 @@ class AlertSound(context: Context) {
     }
 
     fun stop() {
+        keys.stop()
         handler.removeCallbacksAndMessages(null)
         val output = track
         val request = focus

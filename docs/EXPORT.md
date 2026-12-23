@@ -8,13 +8,13 @@
 
 每一行是一个独立的 JSON 对象。所有行都有 `version: 1`。前面的每行是一条 `type: "trial"` 记录，最后一行是 `{"type":"complete","version":1,"count":N}`，其中 N 是实际导出的记录条数。缺少末行或数量不匹配时应重新导出，避免把中断的文件当成完整数据集。
 
-**开发版 v0.3.3 沿用 JSON Lines v1。** 动作标签改版不改变导出字段。读取早期导出时，录制版本、回放版本、挥舞过滤依据和近失重占比可能缺失，缺失表示未知。`version` 只标识导出格式。
+**开发版 v0.3.5 沿用 JSON Lines v1。** 后台停响未改变导出字段。文件不含自测结果、通知权限、全屏授权状态或按键操作。读取早期导出时，录制版本、回放版本、挥舞过滤依据和近失重占比可能缺失，缺失表示未知。`version` 只标识导出格式。
 
 | 字段 | 含义 |
 | --- | --- |
 | `sequence` | 本文件内从 1 开始的序号，重导后可能变化 |
 | `recordedVersion` | 录制时的应用版本。旧记录为 null，补标或更改区间不会改写录制版本 |
-| `replayVersion` | 导出时用于重算结果的应用版本。本版为 `{"name":"0.3.3","code":6}`，两个版本对象均使用 `BuildConfig.VERSION_NAME` 和整数 `BuildConfig.VERSION_CODE` |
+| `replayVersion` | 导出时用于重算结果的应用版本。本版为 `{"name":"0.3.5","code":8}`，两个版本对象均使用 `BuildConfig.VERSION_NAME` 和整数 `BuildConfig.VERSION_CODE` |
 | `source` | `manual` 手动实验，`alarm` 监测报警片段 |
 | `alarm` | 手动实验为 null。报警片段含当时的灵敏度 `level` 与触发点 `triggerNs`，更改回放区间不会修改原始触发点 |
 | `plan` | 未分类时可为 null。含 `action`、`surface`、`heightCm`，高度 0 为未知，−1 为不适用。手动实验还含 `expected`（预期是否报警）和 `seconds`（时长上限） |

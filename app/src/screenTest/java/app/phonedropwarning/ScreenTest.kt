@@ -4,14 +4,17 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import android.graphics.Canvas
 import android.graphics.Bitmap
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -73,6 +76,41 @@ class ScreenTest {
         ui.onNodeWithText("完成").performClick()
         ui.onNodeWithText("高山哨声").assertExists()
         ui.onNodeWithText("灵敏").assertIsSelected()
+    }
+
+    @Test fun lockScreenSettingsOpenOnlySystemControlsForThisApp() {
+        ui.onNodeWithText("设置").performClick()
+        ui.onNodeWithText("通知设置").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("锁屏停响").assertIsDisplayed()
+        preview("lock-settings")
+        ui.onNodeWithText("通知设置").performClick()
+        val settings = shadowOf(ui.activity).nextStartedActivity
+        assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, settings.action)
+        assertEquals(ui.activity.packageName, settings.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+        ui.onNode(hasClickAction() and hasText("全屏通知", substring = true)).performScrollTo().performClick()
+        val access = shadowOf(ui.activity).nextStartedActivity
+        assertEquals(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, access.action)
+        assertEquals("package:" + ui.activity.packageName, access.dataString)
+    }
+
+    @Test fun keyTestRequiresConfirmationAndExplainsHowToTestWithoutOpeningTheApp() {
+        ui.onNodeWithText("设置").performClick()
+        ui.onNodeWithText("测试后台停响").performScrollTo().performClick()
+        ui.onNodeWithText("5 秒内锁屏或回到桌面", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("开始测试").assertIsDisplayed()
+        ui.onNodeWithText("取消").performClick()
+        assertEquals(false, MonitorService.status.value.running)
+        ui.runOnIdle {
+            val start = android.os.SystemClock.elapsedRealtime()
+            ui.activity.setContent { MaterialTheme(SnowScheme) { KeyTestCountdown(start) {} } }
+        }
+        ui.onNodeWithText("现在请锁屏或回到桌面").assertIsDisplayed()
+        ui.onNodeWithText("取消测试").assertIsDisplayed()
+        preview("key-test")
+        ui.runOnIdle { ui.activity.setContent { AlarmPage(Tone.ECHO, null, testingKeys = true) {} } }
+        ui.onNodeWithText("后台停响测试").assertIsDisplayed()
+        ui.onNodeWithText("停止响铃").assertIsDisplayed()
+        ui.onNodeWithText("手机可能掉落").assertDoesNotExist()
     }
 
     @Test fun planBeforeCaptureAndCancel() {

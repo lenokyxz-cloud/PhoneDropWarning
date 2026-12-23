@@ -17,8 +17,8 @@ android {
         applicationId = "app.phonedropwarning"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.3.3"
+        versionCode = 8
+        versionName = "0.3.5"
     }
 
     compileOptions {
@@ -67,6 +67,7 @@ abstract class CheckPrivacyManifest : DefaultTask() {
             "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
             "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
             "android.permission.POST_NOTIFICATIONS",
+            "android.permission.USE_FULL_SCREEN_INTENT",
         )
         val nodes = document.getElementsByTagName("*")
         val elements = (0 until nodes.length).map { nodes.item(it) as Element }
